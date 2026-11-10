@@ -10,8 +10,8 @@ use ratatui::crossterm::event::{
 use ratatui::layout::Rect;
 use rewind_core::{
     BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError, GitHistoryEntry,
-    JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, Repo, RepoStatus,
-    RestorePreview, ShadowSave, Side, TrashEntry, Version,
+    JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RebasePreview, Repo,
+    RepoStatus, RestorePreview, ShadowSave, Side, TrashEntry, Version,
 };
 
 /// Nombre de versions proposées comme « dernière version qui marchait ».
@@ -130,6 +130,8 @@ pub enum MenuItem {
     Forget,
     /// Assembler une version de cette branche avec une version d'une autre.
     Assemble,
+    /// Rejouer les commits de la branche actuelle par-dessus celle-ci.
+    Rebase,
 }
 
 impl MenuItem {
@@ -149,7 +151,7 @@ impl MenuItem {
         items.extend([MenuItem::Create, MenuItem::Rename, MenuItem::Assemble]);
         if !is_current {
             // Fusionner cette branche dans la branche actuelle (pas dans elle-même).
-            items.extend([MenuItem::Delete, MenuItem::Merge]);
+            items.extend([MenuItem::Delete, MenuItem::Merge, MenuItem::Rebase]);
         }
         items
     }
@@ -234,6 +236,8 @@ pub enum Mode {
         options: Vec<AssembleOption>,
         selected: usize,
     },
+    /// Confirmation avant un rebase, avec l'aperçu.
+    ConfirmRebase { preview: RebasePreview },
     /// Confirmation avant l'assemblage, avec l'aperçu.
     ConfirmAssembly {
         draft: AssemblyDraft,
@@ -602,7 +606,8 @@ impl App {
             | Mode::ConfirmMerge { .. }
             | Mode::ConfirmAbortMerge
             | Mode::ConfirmFileRestore { .. }
-            | Mode::ConfirmAssembly { .. }) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmAssembly { .. }
+            | Mode::ConfirmRebase { .. }) => self.on_key_confirm(key.code, mode),
         }
     }
 
@@ -1397,6 +1402,16 @@ impl App {
                     }
                 }
                 MenuItem::Delete => self.mode = Mode::ConfirmDelete { branch },
+                MenuItem::Rebase => match self.repo.rebase_preview(&branch) {
+                    Ok(preview) if preview.up_to_date => {
+                        self.flash = Some(Flash::Success(format!(
+                            "Rien à rebaser : {} part déjà du dernier commit de {branch}.",
+                            preview.branch
+                        )))
+                    }
+                    Ok(preview) => self.mode = Mode::ConfirmRebase { preview },
+                    Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+                },
                 MenuItem::Assemble => {
                     let draft = AssemblyDraft {
                         first_branch: branch.clone(),
@@ -1564,6 +1579,7 @@ impl App {
                             _ => return,
                         }
                     }
+                    Mode::ConfirmRebase { preview } => self.repo.rebase(&preview.onto),
                     Mode::ConfirmFileRestore { path, version } => {
                         self.repo.restore_file_version(path, version)
                     }

@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Para
 use ratatui::Frame;
 use rewind_core::{
     BisectStep, BranchNode, Change, DiffLineKind, FileEntry, FileVersion, MergeKind, MergePreview,
-    PushPreview, RepoStatus, RestorePreview, TRASH_DAYS,
+    PushPreview, RebasePreview, RepoStatus, RestorePreview, TRASH_DAYS,
 };
 
 use crate::app::{
@@ -141,6 +141,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             name,
             preview,
         } => draw_assembly_popup(frame, draft, name, preview),
+        Mode::ConfirmRebase { preview } => draw_rebase_popup(frame, preview),
         Mode::ConfirmFileRestore { path, version } => draw_file_restore_popup(frame, path, version),
         Mode::PickGood { versions, selected } => {
             let now = unix_now();
@@ -163,6 +164,70 @@ pub fn draw(frame: &mut Frame, app: &App) {
             )
         }
     }
+}
+
+/// Aperçu avant un rebase.
+fn draw_rebase_popup(frame: &mut Frame, preview: &RebasePreview) {
+    let count = preview.commits.len();
+    let mut text = vec![
+        Line::from(vec![
+            Span::raw("Rejouer les commits de "),
+            preview.branch.clone().bold(),
+            Span::raw(" par-dessus "),
+            preview.onto.clone().cyan().bold(),
+            Span::raw(" ?"),
+        ]),
+        Line::from("L'historique reste droit, sans commit de fusion.".dark_gray()),
+        Line::default(),
+        Line::from(format!("{count} commit{} rejoué{} :", plural(count), plural(count)).bold()),
+    ];
+    for subject in preview.commits.iter().take(MERGE_MAX_LINES) {
+        text.push(Line::from(vec!["  ↷ ".cyan(), Span::raw(subject.clone())]));
+    }
+    if count > MERGE_MAX_LINES {
+        text.push(Line::from(
+            format!("  … et {} autre(s)", count - MERGE_MAX_LINES).dark_gray(),
+        ));
+    }
+    text.push(Line::default());
+    if !preview.likely_conflicts.is_empty() {
+        text.push(Line::from(
+            format!(
+                "⚠ Conflit probable dans {} : le rebase sera refusé, sans rien toucher.",
+                preview.likely_conflicts.join(", ")
+            )
+            .red(),
+        ));
+        text.push(Line::from(
+            "  Une fusion, dont rewind sait résoudre les conflits, est plus adaptée.".dark_gray(),
+        ));
+    }
+    if preview.already_pushed {
+        text.push(Line::from(
+            "⚠ Certains de ces commits ont déjà été envoyés : après le rebase, l'envoi".yellow(),
+        ));
+        text.push(Line::from(
+            "  sera refusé (les commits sont réécrits). Préfère une fusion.".yellow(),
+        ));
+    }
+    text.extend([
+        Line::from("Annulable avec u : les commits d'origine reviennent.".dark_gray()),
+        Line::from(vec![
+            " o ".black().on_gray(),
+            " rebaser   ".into(),
+            " n ".black().on_gray(),
+            " non".into(),
+        ]),
+    ]);
+    let area = popup_area(frame.area(), 76, text.len() as u16 + 2);
+    let block = Block::bordered()
+        .title(" Rebaser ? ".bold())
+        .border_style(Style::new().fg(Color::Cyan));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        area,
+    );
 }
 
 /// Aperçu avant un assemblage de versions.
@@ -1103,6 +1168,7 @@ fn draw_branch_menu(
                 MenuItem::Delete => "-  Supprimer (annulable)".to_string(),
                 MenuItem::Merge => "⤵  Fusionner dans la branche actuelle…".to_string(),
                 MenuItem::Assemble => "⧉  Assembler une version avec une autre…".to_string(),
+                MenuItem::Rebase => "↷  Rebaser la branche actuelle dessus…".to_string(),
                 MenuItem::Recreate => "⎇  Recréer cette branche".to_string(),
                 MenuItem::Forget => "×  Retirer de la carte".to_string(),
             };
@@ -2329,6 +2395,45 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join("f2.txt")).unwrap(),
             "f2 v3"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rebaser_avec_apercu_dans_le_hud() {
+        let dir = demo_repo();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "Mise en place"]);
+        let repo = Repo::discover(&dir).unwrap();
+        repo.create_branch("f1", "main").unwrap();
+        repo.switch_branch("f1").unwrap();
+        std::fs::write(dir.join("f1.txt"), "f1").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "Travail de f1"]);
+        git(&dir, &["switch", "-q", "main"]);
+        std::fs::write(dir.join("main.txt"), "m").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "Nouveauté de main"]);
+        git(&dir, &["switch", "-q", "f1"]);
+
+        let mut app = App::new(repo);
+        press(&mut app, KeyCode::Char('b'));
+        app.tree_selected = app
+            .tree
+            .iter()
+            .position(|n| n.branch.name == "main")
+            .unwrap();
+        press(&mut app, KeyCode::Enter);
+        choose(&mut app, MenuItem::Rebase);
+        let screen = render(&app, 100, 24);
+        println!("--- Aperçu du rebase ---\n{screen}");
+        assert!(screen.contains("Rejouer les commits de f1 par-dessus main ?"));
+        assert!(screen.contains("↷ Travail de f1"));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.last_action(), Some("Rebaser f1 sur main"));
+        assert!(
+            dir.join("main.txt").exists(),
+            "f1 part maintenant du dernier main"
         );
         std::fs::remove_dir_all(dir).ok();
     }

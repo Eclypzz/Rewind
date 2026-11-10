@@ -872,6 +872,20 @@ fn tree_line(node: &BranchNode, has_shadow: bool) -> ListItem<'static> {
     }
 
     let branch = &node.branch;
+    // Une branche supprimée reste sur la carte, en « fantôme ».
+    if let Some(ghost) = &node.archived {
+        let status = if ghost.merged {
+            "fusionnée"
+        } else {
+            "abandonnée"
+        };
+        return ListItem::new(Line::from(vec![
+            prefix.dark_gray(),
+            format!("✝ {}", branch.name).dark_gray().italic(),
+            format!("  supprimée · {status}").dark_gray(),
+        ]));
+    }
+
     let name = if branch.is_current {
         branch.name.clone().green().bold()
     } else {
@@ -890,6 +904,9 @@ fn tree_line(node: &BranchNode, has_shadow: bool) -> ListItem<'static> {
     if branch.behind > 0 {
         spans.push(format!("  ↓{}", branch.behind).magenta());
     }
+    if let Some(parent) = &branch.merged_into {
+        spans.push(format!("  ✓ fusionnée dans {parent}").green().dim());
+    }
     if has_shadow {
         spans.push("  · ombre".dark_gray().italic());
     }
@@ -905,6 +922,34 @@ fn draw_versions(frame: &mut Frame, area: Rect, app: &App) {
     let block = Block::bordered()
         .title(format!(" Versions de {name} ({}) ", app.versions.len()).bold())
         .border_style(Style::new().fg(Color::Blue));
+
+    // Branche supprimée : on montre sa fiche.
+    if let Some(ghost) = app.selected_branch().and_then(|n| n.archived.as_ref()) {
+        let text = vec![
+            Line::from("Branche supprimée, gardée sur la carte.".bold()),
+            Line::from(if ghost.merged {
+                "Tout son travail était déjà dans une autre branche (fusionnée)."
+            } else {
+                "Son travail n'avait été fusionné nulle part (abandonnée)."
+            }),
+            Line::default(),
+            Line::from(format!(
+                "Dernier commit : {}  « {} »",
+                &ghost.commit[..7.min(ghost.commit.len())],
+                ghost.subject
+            )),
+            Line::from(
+                format!("Supprimée {}", relative_time(unix_now(), ghost.deleted_at)).dark_gray(),
+            ),
+            Line::default(),
+            Line::from("Entrée : la recréer, ou la retirer de la carte.".dark_gray()),
+        ];
+        frame.render_widget(
+            Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+            area,
+        );
+        return;
+    }
 
     if app.versions.is_empty() {
         let text = vec![
@@ -952,6 +997,8 @@ fn draw_branch_menu(
                 MenuItem::Rename => "✎  Renommer".to_string(),
                 MenuItem::Delete => "-  Supprimer (annulable)".to_string(),
                 MenuItem::Merge => "⤵  Fusionner dans la branche actuelle…".to_string(),
+                MenuItem::Recreate => "⎇  Recréer cette branche".to_string(),
+                MenuItem::Forget => "×  Retirer de la carte".to_string(),
             };
             ListItem::new(label)
         })
@@ -2035,6 +2082,47 @@ mod tests {
             std::fs::read_to_string(dir.join("a.txt")).unwrap(),
             "version de main"
         );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn cycle_de_vie_des_branches_dans_l_arbre() {
+        let dir = demo_repo();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "Mise en place"]);
+        let repo = Repo::discover(&dir).unwrap();
+        repo.create_branch("f1", "main").unwrap();
+        git(&dir, &["switch", "-q", "f1"]);
+        std::fs::write(dir.join("f1.txt"), "f1").unwrap();
+        git(&dir, &["add", "f1.txt"]);
+        git(&dir, &["commit", "-q", "-m", "Travail de f1"]);
+        git(&dir, &["switch", "-q", "main"]);
+        repo.merge("f1").unwrap();
+
+        let mut app = App::new(repo);
+        press(&mut app, KeyCode::Char('b'));
+        let screen = render(&app, 100, 20);
+        println!("--- Branche fusionnée ---\n{screen}");
+        assert!(screen.contains("f1  ✓ fusionnée dans main"));
+
+        // Supprimée : elle reste sur la carte, en fantôme.
+        app.repo.delete_branch("f1").unwrap();
+        app.refresh();
+        let screen = render(&app, 100, 20);
+        println!("--- Fantôme ---\n{screen}");
+        assert!(screen.contains("✝ f1  supprimée · fusionnée"));
+
+        // Son menu : la recréer.
+        app.tree_selected = app.tree.iter().position(|n| n.branch.name == "f1").unwrap();
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 100, 20);
+        assert!(screen.contains("Recréer cette branche"));
+        assert!(screen.contains("Retirer de la carte"));
+        press(&mut app, KeyCode::Enter);
+        assert!(app
+            .repo
+            .run(&["rev-parse", "-q", "--verify", "refs/heads/f1"])
+            .is_ok());
         std::fs::remove_dir_all(dir).ok();
     }
 

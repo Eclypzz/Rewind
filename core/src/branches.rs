@@ -13,6 +13,7 @@
 use std::collections::HashSet;
 
 use crate::git::{execute, GitError, Repo};
+use crate::lifecycle::ArchivedBranch;
 
 /// Une branche locale, avec ce qu'il faut pour l'afficher dans l'arbre.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +33,9 @@ pub struct Branch {
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
+    /// Branche dans laquelle tout son travail se trouve déjà (sa branche parente),
+    /// `None` si elle a du travail que son parent n'a pas.
+    pub merged_into: Option<String>,
 }
 
 /// Une version d'une branche, c'est-à-dire un de ses commits.
@@ -58,6 +62,8 @@ pub struct BranchNode {
     /// Pour chaque ancêtre (hors racine), vrai s'il était le dernier de ses frères :
     /// sert à savoir où dessiner les traits verticaux `│`.
     pub ancestors_last: Vec<bool>,
+    /// `Some` pour une branche supprimée qui reste sur la carte (« fantôme »).
+    pub archived: Option<ArchivedBranch>,
 }
 
 impl Repo {
@@ -87,24 +93,95 @@ impl Repo {
         for branch in &mut branches {
             branch.parent = self.parent_of(&branch.name, &names, root.as_deref(), &noted);
         }
+
+        // Fusionnée : tout son travail est déjà dans son parent. Cas particulier :
+        // si elle pointe sur le même commit que lui, c'est soit une branche qu'on
+        // vient de créer (pas fusionnée), soit une fusion en avance rapide. On les
+        // distingue par son reflog : a-t-elle déjà reçu un commit ?
+        let tips: Vec<(String, String)> = branches
+            .iter()
+            .map(|b| (b.name.clone(), b.commit.clone()))
+            .collect();
+        for branch in &mut branches {
+            let Some(parent) = &branch.parent else {
+                continue;
+            };
+            let parent_tip = tips.iter().find(|(n, _)| n == parent).map(|(_, c)| c);
+            let had_own_work = parent_tip != Some(&branch.commit)
+                || self
+                    .run(&[
+                        "reflog",
+                        "show",
+                        "--format=%gs",
+                        &format!("refs/heads/{}", branch.name),
+                        "--",
+                    ])
+                    .is_ok_and(|log| log.lines().any(|l| l.starts_with("commit")));
+            if had_own_work
+                && self
+                    .run(&[
+                        "merge-base",
+                        "--is-ancestor",
+                        &format!("refs/heads/{}", branch.name),
+                        &format!("refs/heads/{parent}"),
+                    ])
+                    .is_ok()
+            {
+                branch.merged_into = Some(parent.clone());
+            }
+        }
         Ok(branches)
     }
 
     /// Les branches dans l'ordre de l'arbre : chaque parent suivi de ses enfants.
+    /// Les branches dans l'ordre de l'arbre : chaque parent suivi de ses enfants,
+    /// y compris les branches supprimées qui restent sur la carte (fantômes).
     pub fn branch_tree(&self) -> Result<Vec<BranchNode>, GitError> {
-        let branches = self.branches()?;
+        let mut branches = self.branches()?;
+        let ghosts = self.archived_branches()?;
+
+        // Un fantôme garde son parent s'il existe encore (vivant ou fantôme),
+        // sinon il est rattaché à la racine du projet.
+        let live_names: Vec<String> = branches.iter().map(|b| b.name.clone()).collect();
+        let root = root_branch(&live_names);
+        let known = |name: &str| {
+            live_names.iter().any(|n| n == name) || ghosts.iter().any(|g| g.name == name)
+        };
+        for ghost in &ghosts {
+            branches.push(Branch {
+                name: ghost.name.clone(),
+                parent: ghost
+                    .parent
+                    .clone()
+                    .filter(|p| known(p))
+                    .or_else(|| root.clone()),
+                is_current: false,
+                commit: ghost.commit[..7.min(ghost.commit.len())].to_string(),
+                subject: ghost.subject.clone(),
+                timestamp: ghost.deleted_at,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                merged_into: None,
+            });
+        }
+        branches.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let input = TreeInput {
+            all: &branches,
+            ghosts: &ghosts,
+        };
         let mut nodes = Vec::new();
         let mut visited = HashSet::new();
-
         let roots: Vec<&Branch> = branches.iter().filter(|b| b.parent.is_none()).collect();
         for root in &roots {
-            add_subtree(root, &branches, 0, true, &[], &mut visited, &mut nodes);
+            add_subtree(root, &input, 0, true, &[], &mut visited, &mut nodes);
         }
         // Sécurité : une filiation en boucle (a → b → a) laisserait des branches
         // inaccessibles depuis la racine. On les affiche quand même, au premier niveau.
         for branch in &branches {
             if !visited.contains(&branch.name) {
-                add_subtree(branch, &branches, 0, true, &[], &mut visited, &mut nodes);
+                add_subtree(branch, &input, 0, true, &[], &mut visited, &mut nodes);
             }
         }
         Ok(nodes)
@@ -275,9 +352,13 @@ impl Repo {
                 "Tu es sur la branche {name} : change d'abord de branche pour la supprimer."
             )));
         }
-        self.perform(format!("Supprimer la branche {name}"), |repo| {
+        // La fiche qui gardera la branche sur la carte après sa suppression.
+        let record = self.archive_record(name)?;
+        let description = self.perform(format!("Supprimer la branche {name}"), |repo| {
             repo.run(&["branch", "-D", name]).map(drop)
-        })
+        })?;
+        self.archive(record)?;
+        Ok(description)
     }
 
     /// Nom de la branche actuelle, `None` si HEAD est détachée.
@@ -360,10 +441,17 @@ fn root_branch(names: &[String]) -> Option<String> {
         .or_else(|| names.first().cloned())
 }
 
+/// Ce qu'il faut pour construire l'arbre : toutes les branches (vivantes et
+/// fantômes), et les fiches des fantômes.
+struct TreeInput<'a> {
+    all: &'a [Branch],
+    ghosts: &'a [ArchivedBranch],
+}
+
 /// Ajoute une branche puis, récursivement, ses enfants (triés par nom).
 fn add_subtree(
     branch: &Branch,
-    all: &[Branch],
+    input: &TreeInput,
     depth: usize,
     is_last: bool,
     ancestors_last: &[bool],
@@ -378,7 +466,9 @@ fn add_subtree(
         branch: branch.clone(),
         is_last,
         ancestors_last: ancestors_last.to_vec(),
+        archived: input.ghosts.iter().find(|g| g.name == branch.name).cloned(),
     });
+    let all = input.all;
 
     let children: Vec<&Branch> = all
         .iter()
@@ -391,7 +481,15 @@ fn add_subtree(
     }
     for (i, child) in children.iter().enumerate() {
         let last = i == children.len() - 1;
-        add_subtree(child, all, depth + 1, last, &next_ancestors, visited, nodes);
+        add_subtree(
+            child,
+            input,
+            depth + 1,
+            last,
+            &next_ancestors,
+            visited,
+            nodes,
+        );
     }
 }
 
@@ -415,6 +513,7 @@ fn parse_branch_line(line: &str) -> Option<Branch> {
         upstream,
         ahead,
         behind,
+        merged_into: None,
     })
 }
 

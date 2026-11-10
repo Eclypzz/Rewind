@@ -124,12 +124,20 @@ pub enum MenuItem {
     Delete,
     /// Fusionner cette branche dans la branche actuelle, après un aperçu.
     Merge,
+    /// Recréer une branche supprimée (fantôme) sur son dernier commit.
+    Recreate,
+    /// Retirer une branche supprimée de la carte.
+    Forget,
 }
 
 impl MenuItem {
     /// Entrées proposées pour une branche. On ne quitte ni ne supprime la branche
     /// actuelle ; pull et push ne concernent que la branche actuelle.
-    pub fn for_branch(is_current: bool) -> Vec<MenuItem> {
+    pub fn for_branch(is_current: bool, archived: bool) -> Vec<MenuItem> {
+        // Une branche supprimée (fantôme) : seulement la recréer ou l'oublier.
+        if archived {
+            return vec![MenuItem::Recreate, MenuItem::Forget];
+        }
         let mut items = Vec::new();
         if is_current {
             items.extend([MenuItem::Pull, MenuItem::Push, MenuItem::Bisect]);
@@ -1172,7 +1180,7 @@ impl App {
         };
         self.mode = Mode::BranchMenu {
             branch: node.branch.name.clone(),
-            items: MenuItem::for_branch(node.branch.is_current),
+            items: MenuItem::for_branch(node.branch.is_current, node.archived.is_some()),
             selected: 0,
         };
     }
@@ -1236,6 +1244,17 @@ impl App {
                     }
                 }
                 MenuItem::Delete => self.mode = Mode::ConfirmDelete { branch },
+                MenuItem::Recreate => {
+                    let result = self.repo.restore_archived(&branch);
+                    self.after_action(result);
+                }
+                MenuItem::Forget => {
+                    self.flash = Some(match self.repo.forget_archived(&branch) {
+                        Ok(()) => Flash::Success(format!("✓ {branch} est retirée de la carte")),
+                        Err(error) => Flash::Error(error.to_string()),
+                    });
+                    self.refresh();
+                }
                 MenuItem::Merge => match self.repo.merge_preview(&branch) {
                     Ok(preview) if preview.kind == MergeKind::UpToDate => {
                         self.flash = Some(Flash::Success(format!(

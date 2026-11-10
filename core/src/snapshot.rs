@@ -24,6 +24,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::git::{execute, GitError, Repo};
+use crate::status::Change;
 
 const SNAPSHOT_PREFIX: &str = "refs/rewind/snapshots/";
 
@@ -127,6 +128,10 @@ impl Repo {
     /// ⚠️ Cette fonction écrase l'état actuel : elle ne doit être appelée
     /// qu'après avoir pris un nouveau snapshot (voir `actions.rs`).
     pub fn restore(&self, snapshot: &Snapshot) -> Result<(), GitError> {
+        // 0. Arbre du dossier de travail actuel, fichiers non suivis compris :
+        //    il servira à supprimer les fichiers qui n'existaient pas au moment du snapshot.
+        let current_tree = self.worktree_tree()?;
+
         // 1. HEAD : remettre la bonne branche sur le bon commit.
         match (&snapshot.head_ref, &snapshot.head) {
             (Some(branch), Some(commit)) => {
@@ -148,14 +153,72 @@ impl Repo {
             }
         }
 
-        // 2. Fichiers : on charge l'arbre du dossier de travail dans l'index
-        //    (en supprimant les fichiers qui n'y sont pas), puis on réécrit tous les fichiers.
+        // 2. Fichiers : on charge d'abord l'état actuel complet dans l'index, puis on passe
+        //    à l'arbre du snapshot avec `-u`. Git met alors à jour les fichiers modifiés et
+        //    supprime ceux qui n'existaient pas encore (ils restent dans le snapshot "avant").
+        //    `checkout-index` réécrit ensuite tous les fichiers, pour être sûr du résultat.
+        self.run(&["read-tree", &current_tree])?;
         self.run(&["read-tree", "--reset", "-u", &snapshot.worktree_tree])?;
         self.run(&["checkout-index", "-a", "-f", "-q"])?;
 
         // 3. Index : on remet ce qui était prêt à être commité, sans toucher aux fichiers.
         self.run(&["read-tree", &snapshot.index_tree])?;
         Ok(())
+    }
+
+    /// Calcule ce que changerait un retour à ce snapshot, sans rien modifier.
+    pub fn preview_restore(&self, snapshot: &Snapshot) -> Result<RestorePreview, GitError> {
+        let current_tree = self.worktree_tree()?;
+        let changes = self.diff_trees(&current_tree, &snapshot.worktree_tree)?;
+
+        let current_index = self.run(&["write-tree"])?.trim().to_string();
+        let staging = self
+            .diff_trees(&current_index, &snapshot.index_tree)?
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
+
+        let current_head = self.head_commit();
+        let commit = if current_head == snapshot.head {
+            None
+        } else {
+            Some((self.describe_commit(&current_head), self.describe_commit(&snapshot.head)))
+        };
+
+        let current_branch = self.head_ref();
+        let branch = (current_branch != snapshot.head_ref)
+            .then(|| (branch_name(&current_branch), branch_name(&snapshot.head_ref)));
+
+        Ok(RestorePreview { branch, commit, changes, staging })
+    }
+
+    /// Liste les fichiers qui diffèrent entre deux arbres Git.
+    fn diff_trees(&self, from: &str, to: &str) -> Result<Vec<(Change, String)>, GitError> {
+        let output = self.run(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to])?;
+
+        // Format : "M\0chemin\0A\0chemin\0..." → on lit les champs deux par deux.
+        let mut changes = Vec::new();
+        let mut fields = output.split('\0').filter(|f| !f.is_empty());
+        while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
+            let change = match code {
+                "A" => Change::Added,
+                "D" => Change::Deleted,
+                _ => Change::Modified,
+            };
+            changes.push((change, path.to_string()));
+        }
+        Ok(changes)
+    }
+
+    /// « a1b2c3d Message du commit », ou « aucun commit ».
+    fn describe_commit(&self, commit: &Option<String>) -> String {
+        match commit {
+            Some(oid) => self
+                .run(&["log", "-1", "--format=%h %s", oid, "--"])
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| oid[..oid.len().min(7)].to_string()),
+            None => "aucun commit".to_string(),
+        }
     }
 
     /// Supprime un snapshot (utilisé quand l'action qu'il protégeait a échoué).
@@ -199,7 +262,7 @@ impl Repo {
     ///
     /// Astuce : on travaille sur une **copie temporaire de l'index**
     /// (variable `GIT_INDEX_FILE`), donc le vrai index n'est jamais modifié.
-    fn worktree_tree(&self) -> Result<String, GitError> {
+    pub(crate) fn worktree_tree(&self) -> Result<String, GitError> {
         let real_index = self.git_path("index")?;
         let temp_index = self.git_path("rewind-temp-index")?;
 
@@ -240,6 +303,37 @@ impl Repo {
             cmd.env(key, value);
         }
         Ok(execute(cmd, &args)?.trim().to_string())
+    }
+}
+
+/// Ce que changerait un retour en arrière : affiché avant de confirmer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestorePreview {
+    /// Changement de branche : (actuelle, après restauration).
+    pub branch: Option<(String, String)>,
+    /// Changement de commit : (actuel, après restauration).
+    pub commit: Option<(String, String)>,
+    /// Fichiers touchés, vus depuis l'état actuel :
+    /// `Added` = sera recréé, `Deleted` = sera supprimé, `Modified` = sera modifié.
+    pub changes: Vec<(Change, String)>,
+    /// Fichiers dont l'état « prêt à commit » changera.
+    pub staging: Vec<String>,
+}
+
+impl RestorePreview {
+    /// Vrai si revenir à ce point ne changerait rien.
+    pub fn is_empty(&self) -> bool {
+        self.branch.is_none()
+            && self.commit.is_none()
+            && self.changes.is_empty()
+            && self.staging.is_empty()
+    }
+}
+
+fn branch_name(head_ref: &Option<String>) -> String {
+    match head_ref {
+        Some(r) => r.strip_prefix("refs/heads/").unwrap_or(r).to_string(),
+        None => "HEAD détachée".to_string(),
     }
 }
 

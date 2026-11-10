@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use rewind_core::{FileEntry, GitError, Repo, RepoStatus};
+use rewind_core::{FileEntry, GitError, JournalEntry, Repo, RepoStatus, RestorePreview};
 
 /// Délai entre deux rafraîchissements automatiques.
 const AUTO_REFRESH: Duration = Duration::from_secs(2);
@@ -34,14 +34,30 @@ impl Panel {
     }
 }
 
+/// L'écran affiché au centre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// Les trois panneaux de fichiers.
+    Files,
+    /// La liste de toutes les actions passées.
+    Timeline,
+}
+
 /// Ce que l'utilisateur est en train de faire.
 pub enum Mode {
     /// Navigation normale dans le HUD.
     Normal,
     /// Saisie du message de commit.
     Commit { message: String },
-    /// Demande de confirmation avant d'annuler une action.
+    /// Confirmation avant d'annuler la dernière action.
     ConfirmUndo { description: String },
+    /// Confirmation avant de revenir à un point de la chronologie, avec l'aperçu.
+    ConfirmRewind {
+        entry: JournalEntry,
+        /// Nombre d'actions qui seront défaites.
+        steps: usize,
+        preview: RestorePreview,
+    },
 }
 
 /// Message temporaire affiché en bas de l'écran.
@@ -54,14 +70,17 @@ pub struct App {
     pub repo: Repo,
     /// Dernier statut lu (`None` tant qu'aucune lecture n'a réussi).
     pub status: Option<RepoStatus>,
-    /// Description de la dernière action du journal.
-    pub last_action: Option<String>,
+    /// Journal des actions, de la plus RÉCENTE à la plus ancienne.
+    pub timeline: Vec<JournalEntry>,
     pub flash: Option<Flash>,
     pub mode: Mode,
+    pub view: View,
     /// Panneau sélectionné.
     pub focus: Panel,
     /// Ligne sélectionnée dans chaque panneau.
     pub selected: [usize; 3],
+    /// Ligne sélectionnée dans la chronologie.
+    pub timeline_selected: usize,
     pub should_quit: bool,
     last_refresh: Instant,
 }
@@ -71,16 +90,23 @@ impl App {
         let mut app = App {
             repo,
             status: None,
-            last_action: None,
+            timeline: Vec::new(),
             flash: None,
             mode: Mode::Normal,
+            view: View::Files,
             focus: Panel::Unstaged,
             selected: [0; 3],
+            timeline_selected: 0,
             should_quit: false,
             last_refresh: Instant::now(),
         };
         app.refresh();
         app
+    }
+
+    /// Description de la dernière action, s'il y en a une.
+    pub fn last_action(&self) -> Option<&str> {
+        self.timeline.first().map(|e| e.description.as_str())
     }
 
     /// Fichiers affichés dans un panneau.
@@ -102,19 +128,20 @@ impl App {
             // On garde l'ancien statut affiché et on signale l'erreur.
             Err(e) => self.flash = Some(Flash::Error(e.to_string())),
         }
-        self.last_action = self
-            .repo
-            .last_action()
-            .ok()
-            .flatten()
-            .map(|entry| entry.description);
+        if let Ok(mut journal) = self.repo.journal() {
+            journal.reverse();
+            self.timeline = journal;
+        }
 
-        // Si des fichiers ont disparu, la sélection ne doit pas dépasser la liste.
+        // Si des éléments ont disparu, la sélection ne doit pas dépasser la liste.
         for panel in Panel::ALL {
             let count = self.files(panel).len();
             let selected = &mut self.selected[panel.index()];
             *selected = (*selected).min(count.saturating_sub(1));
         }
+        self.timeline_selected = self
+            .timeline_selected
+            .min(self.timeline.len().saturating_sub(1));
         self.last_refresh = Instant::now();
     }
 
@@ -134,14 +161,54 @@ impl App {
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Normal => self.on_key_normal(key.code),
             Mode::Commit { message } => self.on_key_commit(key.code, message),
-            Mode::ConfirmUndo { description } => self.on_key_confirm(key.code, description),
+            mode @ (Mode::ConfirmUndo { .. } | Mode::ConfirmRewind { .. }) => {
+                self.on_key_confirm(key.code, mode)
+            }
         }
     }
 
     fn on_key_normal(&mut self, code: KeyCode) {
+        // Touches communes aux deux vues.
         match code {
-            KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
-            KeyCode::Char('r') => self.refresh(),
+            KeyCode::Char('q') => {
+                self.should_quit = true;
+                return;
+            }
+            KeyCode::Char('r') => {
+                self.refresh();
+                return;
+            }
+            KeyCode::Char('t') => {
+                self.view = match self.view {
+                    View::Files => View::Timeline,
+                    View::Timeline => View::Files,
+                };
+                self.timeline_selected = 0;
+                return;
+            }
+            KeyCode::Char('u') => {
+                match self.last_action() {
+                    Some(description) => {
+                        self.mode = Mode::ConfirmUndo { description: description.to_string() }
+                    }
+                    None => {
+                        self.flash = Some(Flash::Error("Rien à annuler pour l'instant.".into()))
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        match self.view {
+            View::Files => self.on_key_files(code),
+            View::Timeline => self.on_key_timeline(code),
+        }
+    }
+
+    fn on_key_files(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => self.should_quit = true,
             KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => self.focus = self.focus.next(),
             KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
                 self.focus = self.focus.previous()
@@ -162,15 +229,43 @@ impl App {
                     self.mode = Mode::Commit { message: String::new() };
                 }
             }
-            KeyCode::Char('u') => match &self.last_action {
-                Some(description) => {
-                    self.mode = Mode::ConfirmUndo { description: description.clone() }
-                }
-                None => {
-                    self.flash = Some(Flash::Error("Rien à annuler pour l'instant.".into()))
-                }
-            },
             _ => {}
+        }
+    }
+
+    fn on_key_timeline(&mut self, code: KeyCode) {
+        let count = self.timeline.len();
+        match code {
+            KeyCode::Esc => self.view = View::Files,
+            KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                self.timeline_selected = (self.timeline_selected + 1).min(count - 1)
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.timeline_selected = self.timeline_selected.saturating_sub(1)
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => self.ask_rewind(),
+            _ => {}
+        }
+    }
+
+    /// Prépare l'aperçu et demande confirmation avant de revenir en arrière.
+    fn ask_rewind(&mut self) {
+        let Some(entry) = self.timeline.get(self.timeline_selected).cloned() else {
+            return;
+        };
+        let preview = self
+            .repo
+            .load_snapshot(&entry.snapshot)
+            .and_then(|snapshot| self.repo.preview_restore(&snapshot));
+        match preview {
+            Ok(preview) => {
+                self.mode = Mode::ConfirmRewind {
+                    entry,
+                    steps: self.timeline_selected + 1,
+                    preview,
+                }
+            }
+            Err(error) => self.flash = Some(Flash::Error(error.to_string())),
         }
     }
 
@@ -197,14 +292,22 @@ impl App {
         }
     }
 
-    fn on_key_confirm(&mut self, code: KeyCode, description: String) {
+    fn on_key_confirm(&mut self, code: KeyCode, mode: Mode) {
         match code {
             KeyCode::Char('o') | KeyCode::Char('y') | KeyCode::Enter => {
-                let result = self.repo.undo_last();
+                let result = match &mode {
+                    Mode::ConfirmRewind { entry, .. } => self.repo.rewind_to(entry),
+                    _ => self.repo.undo_last(),
+                };
+                if result.is_ok() {
+                    // Le retour en arrière vient d'apparaître en haut de la chronologie.
+                    self.timeline_selected = 0;
+                }
                 self.after_action(result);
             }
             KeyCode::Char('n') | KeyCode::Esc => {}
-            _ => self.mode = Mode::ConfirmUndo { description },
+            // Autre touche : on garde la fenêtre de confirmation ouverte.
+            _ => self.mode = mode,
         }
     }
 

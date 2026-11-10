@@ -118,6 +118,63 @@ fn retirer_un_fichier_du_commit() {
     cleanup(dir);
 }
 
+/// Chronologie : revenir plusieurs actions en arrière d'un coup, puis rétablir.
+#[test]
+fn revenir_a_un_point_de_la_chronologie() {
+    let dir = repo_with_commit("chronologie");
+    let initial = head(&dir);
+    let repo = Repo::discover(&dir).unwrap();
+
+    write(&dir, "a.txt", "v2");
+    repo.stage(&entry(&repo, "a.txt")).unwrap(); // action 0
+    let before_first_commit = repo.status().unwrap();
+    repo.commit("Commit 1").unwrap(); // action 1
+    write(&dir, "c.txt", "créé plus tard");
+    repo.stage_all().unwrap(); // action 2
+    repo.commit("Commit 2").unwrap(); // action 3
+    let latest = head(&dir);
+    let latest_status = repo.status().unwrap();
+
+    let journal = repo.journal().unwrap();
+    assert_eq!(journal.len(), 4);
+
+    // Aperçu avant de revenir juste avant « Commit 1 ».
+    let target = repo.load_snapshot(&journal[1].snapshot).unwrap();
+    let preview = repo.preview_restore(&target).unwrap();
+    assert!(preview.commit.is_some(), "le commit va changer");
+    assert!(preview.branch.is_none(), "la branche reste main");
+    assert!(preview.changes.contains(&(Change::Deleted, "c.txt".into())));
+    assert_eq!(read(&dir, "c.txt"), "créé plus tard", "l'aperçu ne touche à rien");
+
+    let description = repo.rewind_to(&journal[1]).unwrap();
+    assert_eq!(description, "Revenir avant : Commit « Commit 1 »");
+    assert_eq!(head(&dir), initial);
+    assert_eq!(repo.status().unwrap(), before_first_commit);
+    assert!(!dir.join("c.txt").exists(), "c.txt n'existait pas encore");
+
+    // Le retour en arrière est lui-même annulable.
+    repo.undo_last().unwrap();
+    assert_eq!(head(&dir), latest);
+    assert_eq!(repo.status().unwrap(), latest_status);
+    assert_eq!(read(&dir, "c.txt"), "créé plus tard");
+    cleanup(dir);
+}
+
+#[test]
+fn l_apercu_signale_un_changement_d_index() {
+    let dir = repo_with_commit("apercuindex");
+    let repo = Repo::discover(&dir).unwrap();
+    write(&dir, "a.txt", "v2");
+    repo.stage(&entry(&repo, "a.txt")).unwrap();
+
+    let last = repo.last_action().unwrap().unwrap();
+    let preview = repo.preview_restore(&repo.load_snapshot(&last.snapshot).unwrap()).unwrap();
+    assert!(preview.changes.is_empty(), "les fichiers ne changent pas");
+    assert_eq!(preview.staging, ["a.txt"]);
+    assert!(!preview.is_empty());
+    cleanup(dir);
+}
+
 #[test]
 fn rien_a_annuler() {
     let dir = repo_with_commit("rien");

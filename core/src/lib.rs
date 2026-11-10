@@ -13,5 +13,5 @@ mod status;
 // `pub use` rend ces types accessibles directement via `rewind_core::Repo`, etc.
 pub use git::{GitError, Repo};
 pub use journal::JournalEntry;
-pub use snapshot::Snapshot;
+pub use snapshot::{RestorePreview, Snapshot};
 pub use status::{BranchInfo, Change, EntryKind, FileEntry, RepoStatus};

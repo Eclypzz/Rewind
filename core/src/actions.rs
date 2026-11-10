@@ -4,6 +4,7 @@
 //! d'agir et l'inscrit dans le journal. Toute action peut donc être annulée.
 
 use crate::git::{GitError, Repo};
+use crate::journal::JournalEntry;
 use crate::status::FileEntry;
 
 impl Repo {
@@ -62,10 +63,18 @@ impl Repo {
         let last = self
             .last_action()?
             .ok_or_else(|| GitError::Refused("Rien à annuler pour l'instant.".into()))?;
-        let target = self.load_snapshot(&last.snapshot)?;
-        self.perform(format!("Annuler : {}", last.description), |repo| {
-            repo.restore(&target)
-        })
+        self.restore_entry(&last, format!("Annuler : {}", last.description))
+    }
+
+    /// Revient à l'état du dépôt juste AVANT l'action `entry` du journal.
+    /// Toutes les actions qui ont suivi sont défaites d'un coup.
+    pub fn rewind_to(&self, entry: &JournalEntry) -> Result<String, GitError> {
+        self.restore_entry(entry, format!("Revenir avant : {}", entry.description))
+    }
+
+    fn restore_entry(&self, entry: &JournalEntry, description: String) -> Result<String, GitError> {
+        let target = self.load_snapshot(&entry.snapshot)?;
+        self.perform(description, |repo| repo.restore(&target))
     }
 
     /// Exécute une action protégée : snapshot → action → journal.

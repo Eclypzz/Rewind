@@ -359,7 +359,11 @@ impl Repo {
     }
 
     /// Liste les fichiers qui diffèrent entre deux arbres Git.
-    fn diff_trees(&self, from: &str, to: &str) -> Result<Vec<(Change, String)>, GitError> {
+    pub(crate) fn diff_trees(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<(Change, String)>, GitError> {
         let output = self.run(&[
             "diff-tree",
             "-r",

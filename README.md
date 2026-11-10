@@ -33,6 +33,7 @@ rewind part d'une règle simple :
 | **Tout est annulable** | `u` annule la dernière action ; l'appuyer de nouveau la rétablit |
 | **Chronologie** | Toutes les actions passées ; revenir juste avant n'importe laquelle, avec un aperçu |
 | **Récupération** | L'historique Git (reflog) traduit en français : un commit effacé par une commande tapée ailleurs est signalé « perdu » et récupérable |
+| **Fusionner avec aperçu** | Avant de fusionner une branche : commits apportés, fichiers modifiés et conflits, calculés sans rien toucher. Les faux conflits d'espaces sont réglés seuls ; une fusion qui laisserait de vrais conflits n'est pas lancée. Annulable |
 | **Trouver le commit fautif** | « Ça marche ? oui / non » : rewind cherche par dichotomie le commit qui a cassé quelque chose (100 commits ≈ 7 essais), ou le trouve seul en lançant une commande de test comme `cargo test` |
 | **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée reste 7 jours en corbeille |
 | **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune |
@@ -118,6 +119,13 @@ elle n'encombre pas la liste des branches et ne part pas avec un push. Quand une
 branche est supprimée, son ombre passe 7 jours dans `refs/rewind/trash/`, sauf si
 on choisit de la garder.
 
+### L'aperçu d'une fusion
+
+`git merge-tree --write-tree` fait la fusion **en mémoire** : il calcule le résultat et
+les conflits sans toucher au dossier, à l'index ni aux branches. rewind s'en sert pour
+tout montrer avant d'agir. Si les seuls conflits sont des différences d'espaces, il
+refait la simulation en les ignorant (`-X ignore-space-change`).
+
 ### La recherche du commit fautif
 
 On connaît une version qui marchait et la version actuelle, qui ne marche plus.
@@ -183,7 +191,8 @@ Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/dem
 - **V1.5** ✅ Mémoire locale : sauvegardes automatiques du travail jamais commité
   (à venir : protection quand rewind est fermé, stockage hors du dépôt)
 - **V2** (en cours) Voyager dans le temps : ✅ recherche du commit qui a cassé quelque
-  chose ; à venir : historique d'un fichier, merge avec aperçu, assemblage de versions
+  chose, ✅ merge avec aperçu ; à venir : résolution des conflits, historique d'un
+  fichier, assemblage de versions
 - **V3** IA : messages de commit, explications, aide aux conflits
 - **V4** Interface graphique, sur le même `core`
 

@@ -174,6 +174,13 @@ Scénarios couverts par des tests automatisés :
   (une commande : code 0 = ça marche). Exige que tout soit commité, bloque les autres
   actions pendant la recherche, revient toujours au point de départ, et reprend après
   une fermeture de rewind. Lancement : menu de la branche actuelle dans l'arbre.
+- ✅ **Merge avec aperçu** : simulation en mémoire (`git merge-tree`) : commits apportés,
+  fichiers modifiés, conflits ; à jour / avance rapide / fusion ; faux conflits d'espaces
+  réglés automatiquement (`-X ignore-space-change`) ; fusion annulable ; « Fusionner dans
+  la branche actuelle… » dans le menu des autres branches. Une fusion qui laisserait de
+  vrais conflits est refusée (rien n'est touché).
+- ⏳ Reste pour le merge : résoudre les conflits dans rewind (avec explication), et
+  utiliser la fusion pour un pull quand les deux côtés ont avancé.
 - ⏳ Les autres chantiers de la V2.
 
 ### V3 — IA

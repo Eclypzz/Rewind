@@ -6,7 +6,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 use rewind_core::{
-    BisectStep, BranchNode, Change, FileEntry, PushPreview, RepoStatus, RestorePreview, TRASH_DAYS,
+    BisectStep, BranchNode, Change, FileEntry, MergeKind, MergePreview, PushPreview, RepoStatus,
+    RestorePreview, TRASH_DAYS,
 };
 
 use crate::app::{
@@ -112,6 +113,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             &TRASH_MENU,
             *selected,
         ),
+        Mode::ConfirmMerge { preview } => draw_merge_popup(frame, preview),
         Mode::PickGood { versions, selected } => {
             let now = unix_now();
             let labels: Vec<String> = versions
@@ -133,6 +135,125 @@ pub fn draw(frame: &mut Frame, app: &App) {
             )
         }
     }
+}
+
+/// Nombre maximum de lignes par liste dans l'aperçu d'une fusion.
+const MERGE_MAX_LINES: usize = 6;
+
+/// Aperçu avant une fusion : commits apportés, fichiers modifiés, conflits.
+fn draw_merge_popup(frame: &mut Frame, preview: &MergePreview) {
+    let mut text = vec![
+        Line::from(vec![
+            Span::raw("Fusionner "),
+            preview.source.clone().bold(),
+            Span::raw(" dans "),
+            preview.target.clone().green().bold(),
+            Span::raw(" ?"),
+        ]),
+        Line::from(
+            match preview.kind {
+                MergeKind::FastForward => {
+                    "Avance rapide : la branche avance simplement, sans commit de fusion."
+                }
+                _ if !preview.conflicts.is_empty() => "Les deux branches ont avancé.",
+                _ => "Les deux branches ont avancé : un commit de fusion sera créé.",
+            }
+            .dark_gray(),
+        ),
+        Line::default(),
+    ];
+
+    let count = preview.commits.len();
+    text.push(Line::from(
+        format!("{count} commit{} apporté{} :", plural(count), plural(count)).bold(),
+    ));
+    for subject in preview.commits.iter().rev().take(MERGE_MAX_LINES) {
+        text.push(Line::from(vec!["  + ".green(), Span::raw(subject.clone())]));
+    }
+    if count > MERGE_MAX_LINES {
+        text.push(Line::from(
+            format!("  … et {} autre(s)", count - MERGE_MAX_LINES).dark_gray(),
+        ));
+    }
+
+    let files = preview.changes.len();
+    text.push(Line::from(
+        format!(
+            "{files} fichier{} modifié{} :",
+            plural(files),
+            plural(files)
+        )
+        .bold(),
+    ));
+    for (change, path) in preview.changes.iter().take(MERGE_MAX_LINES) {
+        let color = match change {
+            Change::Added => Color::Green,
+            Change::Deleted => Color::Red,
+            _ => Color::Yellow,
+        };
+        text.push(Line::from(vec![
+            Span::styled(format!("  {} ", change.symbol()), Style::new().fg(color)),
+            Span::raw(path.clone()),
+        ]));
+    }
+    if files > MERGE_MAX_LINES {
+        text.push(Line::from(
+            format!("  … et {} autre(s)", files - MERGE_MAX_LINES).dark_gray(),
+        ));
+    }
+
+    if preview.whitespace_resolved {
+        text.push(Line::default());
+        text.push(Line::from(
+            "Des conflits d'espaces seulement ont été réglés automatiquement.".cyan(),
+        ));
+    }
+
+    text.push(Line::default());
+    if preview.conflicts.is_empty() {
+        text.extend([
+            Line::from("Annulable avec u. Pense à lancer tes tests après la fusion :".dark_gray()),
+            Line::from("une fusion sans conflit peut quand même casser le code.".dark_gray()),
+            Line::from(vec![
+                " o ".black().on_gray(),
+                " fusionner   ".into(),
+                " n ".black().on_gray(),
+                " non".into(),
+            ]),
+        ]);
+    } else {
+        text.push(Line::from(
+            format!(
+                "⚠ {} conflit{} : les deux branches ont modifié les mêmes lignes.",
+                preview.conflicts.len(),
+                plural(preview.conflicts.len())
+            )
+            .red()
+            .bold(),
+        ));
+        for path in preview.conflicts.iter().take(MERGE_MAX_LINES) {
+            text.push(Line::from(format!("  ⚠ {path}").red()));
+        }
+        text.extend([
+            Line::from("rewind ne lance pas une fusion qui laisserait des conflits :".dark_gray()),
+            Line::from("rien n'a été touché.".dark_gray()),
+            Line::from(vec![" Échap ".black().on_gray(), " fermer".into()]),
+        ]);
+    }
+
+    let area = popup_area(frame.area(), 74, text.len() as u16 + 2);
+    let block = Block::bordered()
+        .title(" Fusionner ? ".bold())
+        .border_style(Style::new().fg(if preview.conflicts.is_empty() {
+            Color::Cyan
+        } else {
+            Color::Red
+        }));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        area,
+    );
 }
 
 /// Vue de la recherche du commit fautif : la version à tester, ou le coupable.
@@ -571,13 +692,9 @@ fn draw_branch_menu(
                 MenuItem::Create => format!("+  Créer une branche depuis {branch}"),
                 MenuItem::Rename => "✎  Renommer".to_string(),
                 MenuItem::Delete => "-  Supprimer (annulable)".to_string(),
-                MenuItem::Merge => "⤵  Fusionner…  (V2)".to_string(),
+                MenuItem::Merge => "⤵  Fusionner dans la branche actuelle…".to_string(),
             };
-            if item.is_enabled() {
-                ListItem::new(label)
-            } else {
-                ListItem::new(label.dark_gray())
-            }
+            ListItem::new(label)
         })
         .collect();
 
@@ -1284,7 +1401,10 @@ mod tests {
         let screen = render(&app, 110, 22);
         println!("--- Menu de main ---\n{screen}");
         assert!(screen.contains("Créer une branche depuis main"));
-        assert!(screen.contains("Fusionner…  (V2)"));
+        assert!(
+            !screen.contains("Fusionner"),
+            "on ne fusionne pas main dans elle-même"
+        );
         assert!(!screen.contains("Aller sur cette branche"));
 
         // Créer f1 depuis main (après « Récupérer », « Envoyer » et « Trouver le commit… »).
@@ -1551,6 +1671,66 @@ mod tests {
         let screen = render(&app2, 100, 24);
         println!("--- Recherche automatique ---\n{screen}");
         assert!(screen.contains("« Étape 3 »"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn fusionner_avec_apercu_dans_le_hud() {
+        let dir = demo_repo();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "Mise en place"]);
+        // f1 : un nouveau fichier. f2 : un conflit avec main sur a.txt.
+        git(&dir, &["switch", "-q", "-c", "f1"]);
+        std::fs::write(dir.join("f1.txt"), "travail de f1").unwrap();
+        git(&dir, &["add", "f1.txt"]);
+        git(&dir, &["commit", "-q", "-m", "Formulaire de f1"]);
+        git(&dir, &["switch", "-q", "-c", "f2", "main"]);
+        std::fs::write(dir.join("a.txt"), "version de f2").unwrap();
+        git(&dir, &["commit", "-q", "-am", "a.txt sur f2"]);
+        git(&dir, &["switch", "-q", "main"]);
+        std::fs::write(dir.join("a.txt"), "version de main").unwrap();
+        git(&dir, &["commit", "-q", "-am", "a.txt sur main"]);
+
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+        press(&mut app, KeyCode::Char('b'));
+        let row =
+            |app: &App, name: &str| app.tree.iter().position(|n| n.branch.name == name).unwrap();
+        // Menu de f1 : Aller, Créer, Renommer, Supprimer, Fusionner.
+        app.tree_selected = row(&app, "f1");
+        press(&mut app, KeyCode::Enter);
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 100, 26);
+        println!("--- Aperçu de la fusion de f1 ---\n{screen}");
+        assert!(screen.contains("Fusionner f1 dans main ?"));
+        assert!(screen.contains("1 commit apporté"));
+        assert!(screen.contains("+ f1.txt"));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.last_action(), Some("Fusionner f1 dans main"));
+        assert!(dir.join("f1.txt").exists());
+
+        // f2 est en conflit : l'aperçu le dit, et rien n'est lancé.
+        app.tree_selected = row(&app, "f2");
+        press(&mut app, KeyCode::Enter);
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 100, 26);
+        println!("--- Aperçu avec conflit ---\n{screen}");
+        assert!(screen.contains("1 conflit"));
+        assert!(screen.contains("⚠ a.txt"));
+        assert!(
+            !screen.contains(" fusionner "),
+            "pas de bouton pour fusionner"
+        );
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "version de main"
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 

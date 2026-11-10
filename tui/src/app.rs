@@ -9,8 +9,8 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use rewind_core::{
-    BisectStep, BranchNode, FileEntry, GitError, GitHistoryEntry, JournalEntry, PushPreview, Repo,
-    RepoStatus, RestorePreview, ShadowSave, TrashEntry, Version,
+    BisectStep, BranchNode, FileEntry, GitError, GitHistoryEntry, JournalEntry, MergeKind,
+    MergePreview, PushPreview, Repo, RepoStatus, RestorePreview, ShadowSave, TrashEntry, Version,
 };
 
 /// Nombre de versions proposées comme « dernière version qui marchait ».
@@ -114,7 +114,7 @@ pub enum MenuItem {
     Create,
     Rename,
     Delete,
-    /// Affiché pour montrer la suite, mais prévu en V2.
+    /// Fusionner cette branche dans la branche actuelle, après un aperçu.
     Merge,
 }
 
@@ -130,14 +130,10 @@ impl MenuItem {
         }
         items.extend([MenuItem::Create, MenuItem::Rename]);
         if !is_current {
-            items.push(MenuItem::Delete);
+            // Fusionner cette branche dans la branche actuelle (pas dans elle-même).
+            items.extend([MenuItem::Delete, MenuItem::Merge]);
         }
-        items.push(MenuItem::Merge);
         items
-    }
-
-    pub fn is_enabled(self) -> bool {
-        self != MenuItem::Merge
     }
 }
 
@@ -205,6 +201,8 @@ pub enum Mode {
     },
     /// Menu d'une ombre de la corbeille.
     TrashMenu { entry: TrashEntry, selected: usize },
+    /// Confirmation avant une fusion, avec l'aperçu.
+    ConfirmMerge { preview: MergePreview },
     /// Choix de la dernière version qui marchait, avant la recherche du commit fautif.
     PickGood {
         versions: Vec<Version>,
@@ -493,7 +491,8 @@ impl App {
             | Mode::ConfirmDelete { .. }
             | Mode::ConfirmPush { .. }
             | Mode::ConfirmReset { .. }
-            | Mode::ConfirmShadow { .. }) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmShadow { .. }
+            | Mode::ConfirmMerge { .. }) => self.on_key_confirm(key.code, mode),
         }
     }
 
@@ -1058,16 +1057,16 @@ impl App {
                     }
                 }
                 MenuItem::Delete => self.mode = Mode::ConfirmDelete { branch },
-                MenuItem::Merge => {
-                    self.flash = Some(Flash::Error(
-                        "La fusion arrive en V2, avec un aperçu avant d'agir.".into(),
-                    ));
-                    self.mode = Mode::BranchMenu {
-                        branch,
-                        items,
-                        selected,
-                    };
-                }
+                MenuItem::Merge => match self.repo.merge_preview(&branch) {
+                    Ok(preview) if preview.kind == MergeKind::UpToDate => {
+                        self.flash = Some(Flash::Success(format!(
+                            "Rien à fusionner : {} contient déjà tout le travail de {branch}.",
+                            preview.target
+                        )))
+                    }
+                    Ok(preview) => self.mode = Mode::ConfirmMerge { preview },
+                    Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+                },
             },
             _ => {
                 self.mode = Mode::BranchMenu {
@@ -1164,6 +1163,7 @@ impl App {
                     Mode::ConfirmDelete { branch } => self.repo.delete_branch(branch),
                     Mode::ConfirmReset { entry, .. } => self.repo.reset_to_commit(&entry.commit),
                     Mode::ConfirmShadow { save, .. } => self.repo.restore_shadow(save),
+                    Mode::ConfirmMerge { preview } => self.repo.merge(&preview.source),
                     _ => self.repo.undo_last(),
                 };
                 if result.is_ok() {

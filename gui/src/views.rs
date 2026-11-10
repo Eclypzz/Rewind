@@ -1,0 +1,875 @@
+//! Le dessin de l'application : l'accueil, l'en-tête, les pages et les fenêtres.
+//!
+//! egui fonctionne en « mode immédiat » : à chaque image, on redécrit toute
+//! l'interface à partir de l'état. Un bouton, c'est `if ui.button("…").clicked()` :
+//! on dessine et on réagit au même endroit. Pas d'objets à garder synchronisés.
+
+use eframe::egui::{
+    self, epaint::CubicBezierShape, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2,
+    RichText, Sense, Stroke, Vec2,
+};
+use rewind_core::{Change, FileEntry, RestorePreview};
+
+use crate::state::{relative_time, Chooser, Dialog, Page, Workspace};
+use crate::theme::*;
+use crate::tree_layout::layout;
+
+/// Ce que l'utilisateur a demandé depuis l'écran d'accueil.
+pub enum ChooserAction {
+    None,
+    Open(std::path::PathBuf),
+    Sandbox,
+}
+
+// ------------------------------------------------------------------ Accueil
+
+pub fn chooser(ctx: &egui::Context, chooser: &mut Chooser) -> ChooserAction {
+    let mut action = ChooserAction::None;
+    egui::CentralPanel::default().show(ctx, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(60.0);
+            ui.label(RichText::new("rewind").size(42.0).strong().color(BLUE));
+            ui.label(RichText::new("Ne plus jamais être perdu dans son projet Git.").color(DIM));
+            ui.add_space(30.0);
+            ui.label(RichText::new("Sur quel projet veux-tu travailler ?").size(18.0));
+            ui.add_space(10.0);
+            if let Some(error) = &chooser.error {
+                ui.label(RichText::new(format!("⚠ {error}")).color(RED));
+            }
+            ui.add_space(10.0);
+
+            ui.set_max_width(560.0);
+            for path in &chooser.recents {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let text = format!("{name}\n{}", path.display());
+                if card_button(ui, &text, BLUE).clicked() {
+                    action = ChooserAction::Open(path.clone());
+                }
+            }
+            if card_button(
+                ui,
+                "★ Bac à sable\nun faux projet pour tout essayer sans risque",
+                YELLOW,
+            )
+            .clicked()
+            {
+                action = ChooserAction::Sandbox;
+            }
+
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut chooser.path)
+                        .hint_text("… ou colle le chemin d'un dossier")
+                        .desired_width(420.0),
+                );
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Ouvrir").clicked() || entered {
+                    let path = chooser.path.trim().trim_matches('"');
+                    if !path.is_empty() {
+                        action = ChooserAction::Open(path.into());
+                    }
+                }
+            });
+        });
+    });
+    action
+}
+
+/// Un grand bouton en forme de carte (sur toute la largeur).
+fn card_button(ui: &mut egui::Ui, text: &str, accent: Color32) -> egui::Response {
+    let button = egui::Button::new(RichText::new(text).size(15.0))
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.5)))
+        .corner_radius(CornerRadius::same(10))
+        .min_size(Vec2::new(ui.available_width(), 52.0));
+    ui.add(button)
+}
+
+// ------------------------------------------------------------- Dépôt ouvert
+
+/// Dessine un dépôt ouvert. Renvoie vrai si l'utilisateur veut changer de dépôt.
+pub fn workspace(ctx: &egui::Context, ws: &mut Workspace) -> bool {
+    let mut change_repo = false;
+
+    egui::TopBottomPanel::top("en-tete")
+        .frame(egui::Frame::default().fill(PANEL).inner_margin(12.0))
+        .show(ctx, |ui| change_repo = header(ui, ws));
+
+    egui::TopBottomPanel::bottom("message")
+        .frame(egui::Frame::default().fill(PANEL).inner_margin(8.0))
+        .show(ctx, |ui| match &ws.notice {
+            Some(notice) => {
+                let (symbol, color) = if notice.ok {
+                    ("✔", GREEN)
+                } else {
+                    ("⚠", RED)
+                };
+                ui.label(RichText::new(format!("{symbol} {}", notice.text)).color(color));
+            }
+            None => {
+                ui.label(RichText::new("Chaque action est annulable.").color(DIM));
+            }
+        });
+
+    egui::SidePanel::left("navigation")
+        .resizable(false)
+        .exact_width(170.0)
+        .frame(egui::Frame::default().fill(PANEL).inner_margin(12.0))
+        .show(ctx, |ui| navigation(ui, ws));
+
+    egui::CentralPanel::default()
+        .frame(egui::Frame::default().fill(BACKGROUND).inner_margin(16.0))
+        .show(ctx, |ui| match ws.page {
+            Page::Files => files_page(ui, ws),
+            Page::Tree => tree_page(ui, ws),
+            Page::Timeline => timeline_page(ui, ws),
+        });
+
+    dialogs(ctx, ws);
+    change_repo
+}
+
+/// L'en-tête : dépôt, branche, distant, et les actions globales.
+fn header(ui: &mut egui::Ui, ws: &mut Workspace) -> bool {
+    let mut change_repo = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("rewind").size(20.0).strong().color(BLUE));
+        ui.label(RichText::new(ws.repo.name()).size(20.0).strong());
+        ui.separator();
+        if let Some(status) = &ws.status {
+            let branch = &status.branch;
+            let name = if branch.detached {
+                "HEAD détachée".to_string()
+            } else {
+                branch.head.clone()
+            };
+            ui.label(RichText::new(format!("🔀 {name}")).color(GREEN).strong());
+            match &branch.upstream {
+                Some(upstream) => {
+                    let sync = match (branch.ahead, branch.behind) {
+                        (0, 0) => "✔ à jour".to_string(),
+                        (a, 0) => format!("⬆ {a} à envoyer"),
+                        (0, b) => format!("⬇ {b} à récupérer"),
+                        (a, b) => format!("⬆ {a} · ⬇ {b}"),
+                    };
+                    ui.label(RichText::new(format!("{upstream}  {sync}")).color(DIM));
+                }
+                None => {
+                    ui.label(RichText::new("pas de distant suivi").color(DIM));
+                }
+            }
+        }
+        if let Some(saved) = ws.last_save {
+            ui.label(
+                RichText::new(format!("· ombre sauvegardée {}", relative_time(saved))).color(DIM),
+            );
+        }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Autre dépôt").clicked() {
+                change_repo = true;
+            }
+            if ui.button("⬆ Envoyer").clicked() {
+                ws.ask_push();
+            }
+            if ui.button("⬇ Récupérer").clicked() {
+                ws.pull();
+            }
+            if ui.button("⟳ Actualiser").clicked() {
+                ws.fetch();
+            }
+            if let Some(last) = ws.timeline.first() {
+                let undo = egui::Button::new(RichText::new("⟲ Annuler").strong())
+                    .fill(BLUE.gamma_multiply(0.25));
+                if ui.add(undo).on_hover_text(&last.description).clicked() {
+                    ws.dialog = Some(Dialog::ConfirmUndo {
+                        description: last.description.clone(),
+                    });
+                }
+            }
+        });
+    });
+    if ws.merge_in_progress {
+        ui.label(
+            RichText::new(
+                "⚠ Une fusion avec des conflits est en cours : résous-la dans le terminal \
+                 (commande rewind) pour l'instant.",
+            )
+            .color(YELLOW),
+        );
+    }
+    change_repo
+}
+
+fn navigation(ui: &mut egui::Ui, ws: &mut Workspace) {
+    ui.add_space(6.0);
+    for (page, label) in [
+        (Page::Files, "📄  Fichiers"),
+        (Page::Tree, "🌳  Arbre du projet"),
+        (Page::Timeline, "🕘  Chronologie"),
+    ] {
+        let selected = ws.page == page;
+        let button = egui::Button::new(RichText::new(label).size(15.0))
+            .fill(if selected {
+                SURFACE
+            } else {
+                Color32::TRANSPARENT
+            })
+            .min_size(Vec2::new(ui.available_width(), 34.0));
+        if ui.add(button).clicked() {
+            ws.page = page;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Fichiers
+
+fn files_page(ui: &mut egui::Ui, ws: &mut Workspace) {
+    let Some(status) = ws.status.clone() else {
+        ui.label("Lecture du dépôt…");
+        return;
+    };
+    if status.is_clean() {
+        ui.vertical_centered(|ui| {
+            ui.add_space(80.0);
+            ui.label(RichText::new("✔ Rien à signaler").size(26.0).color(GREEN));
+            ui.label(RichText::new("Tout ton travail est enregistré dans un commit.").color(DIM));
+        });
+        return;
+    }
+
+    let staged: Vec<FileEntry> = status.staged().cloned().collect();
+    let unstaged: Vec<FileEntry> = status.unstaged().cloned().collect();
+    let untracked: Vec<FileEntry> = status.untracked().cloned().collect();
+
+    // Le geste à cliquer : « un clic sur un fichier le déplace dans l'autre colonne ».
+    let mut clicked: Option<(FileEntry, bool)> = None;
+    ui.columns(3, |columns| {
+        clicked = clicked
+            .take()
+            .or(file_column(
+                &mut columns[0],
+                "Prêts à commit",
+                GREEN,
+                &staged,
+                true,
+            ))
+            .or(file_column(
+                &mut columns[1],
+                "Modifiés",
+                YELLOW,
+                &unstaged,
+                false,
+            ))
+            .or(file_column(
+                &mut columns[2],
+                "Non suivis",
+                TEAL,
+                &untracked,
+                false,
+            ));
+    });
+    if let Some((file, is_staged)) = clicked {
+        ws.toggle_file(&file, is_staged);
+    }
+
+    ui.add_space(10.0);
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button("Tout indexer").clicked() {
+            ws.stage_all();
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut ws.commit_message)
+                .hint_text("Message du commit")
+                .desired_width(ui.available_width() - 110.0),
+        );
+        let can_commit = !staged.is_empty() && !ws.commit_message.trim().is_empty();
+        let button =
+            egui::Button::new(RichText::new("Commit").strong()).fill(GREEN.gamma_multiply(0.3));
+        if ui.add_enabled(can_commit, button).clicked() {
+            ws.commit();
+        }
+    });
+}
+
+/// Une colonne de fichiers ; renvoie le fichier cliqué (et s'il était indexé).
+fn file_column(
+    ui: &mut egui::Ui,
+    title: &str,
+    color: Color32,
+    files: &[FileEntry],
+    staged: bool,
+) -> Option<(FileEntry, bool)> {
+    let mut clicked = None;
+    ui.label(
+        RichText::new(format!("{title}  ({})", files.len()))
+            .strong()
+            .color(color),
+    );
+    ui.label(
+        RichText::new(if staged {
+            "clic : retirer du commit"
+        } else {
+            "clic : préparer pour le commit"
+        })
+        .small()
+        .color(DIM),
+    );
+    egui::ScrollArea::vertical()
+        .id_salt(title)
+        .max_height(ui.available_height() - 70.0)
+        .show(ui, |ui| {
+            for file in files {
+                let change = if staged { file.index } else { file.worktree };
+                let (symbol, label) = match change {
+                    Some(change) => (change.symbol().to_string(), change.label()),
+                    None => ("?".to_string(), "nouveau"),
+                };
+                let symbol_color = match change {
+                    Some(Change::Added) | None => GREEN,
+                    Some(Change::Deleted) => RED,
+                    _ => YELLOW,
+                };
+                let mut job = egui::text::LayoutJob::default();
+                job.append(&format!("{symbol}  "), 0.0, text_format(symbol_color));
+                job.append(&file.path, 0.0, text_format(TEXT));
+                job.append(&format!("   {label}"), 0.0, text_format(DIM));
+                let button = egui::Button::new(job)
+                    .fill(SURFACE)
+                    .min_size(Vec2::new(ui.available_width(), 30.0));
+                if ui.add(button).clicked() {
+                    clicked = Some((file.clone(), staged));
+                }
+            }
+        });
+    clicked
+}
+
+fn text_format(color: Color32) -> egui::TextFormat {
+    egui::TextFormat {
+        font_id: FontId::proportional(14.0),
+        color,
+        ..Default::default()
+    }
+}
+
+// -------------------------------------------------------------------- Arbre
+
+/// Taille d'une bulle et espacement de la grille, en points.
+const BUBBLE: Vec2 = Vec2::new(150.0, 36.0);
+const COLUMN: f32 = 190.0;
+const ROW: f32 = 58.0;
+
+fn tree_page(ui: &mut egui::Ui, ws: &mut Workspace) {
+    let details_width = 330.0;
+    ui.horizontal_top(|ui| {
+        // À gauche : la carte du projet.
+        let map_width = (ui.available_width() - details_width - 16.0).max(200.0);
+        ui.vertical(|ui| {
+            ui.set_width(map_width);
+            ui.label(RichText::new("Carte du projet").size(18.0).strong());
+            ui.label(RichText::new("Clic : choisir · clic droit : actions").color(DIM));
+            egui::ScrollArea::both()
+                .id_salt("carte")
+                .max_height(ui.available_height())
+                .show(ui, |ui| tree_canvas(ui, ws));
+        });
+        // À droite : la branche choisie et ses versions.
+        ui.vertical(|ui| {
+            ui.set_width(details_width);
+            branch_details(ui, ws);
+        });
+    });
+}
+
+/// Dessine les bulles et les liens courbes, et gère les clics.
+fn tree_canvas(ui: &mut egui::Ui, ws: &mut Workspace) {
+    let placed = layout(&ws.tree);
+    let columns = placed.iter().map(|p| p.column).max().unwrap_or(0) + 1;
+    let size = Vec2::new(
+        columns as f32 * COLUMN + 40.0,
+        placed.len() as f32 * ROW + 40.0,
+    );
+    let (canvas, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter_at(canvas);
+    let origin = canvas.min + Vec2::new(16.0, 16.0);
+    let bubble_at = |column: usize, row: usize| {
+        egui::Rect::from_min_size(
+            origin + Vec2::new(column as f32 * COLUMN, row as f32 * ROW),
+            BUBBLE,
+        )
+    };
+
+    // 1. Les liens, sous les bulles : une courbe du bord droit du parent
+    //    au bord gauche de l'enfant.
+    for item in &placed {
+        let Some(parent) = item.parent else { continue };
+        let from = bubble_at(placed[parent].column, placed[parent].row).right_center();
+        let to = bubble_at(item.column, item.row).left_center();
+        let bend = (to.x - from.x) * 0.5;
+        let curve = CubicBezierShape::from_points_stroke(
+            [
+                from,
+                Pos2::new(from.x + bend, from.y),
+                Pos2::new(to.x - bend, to.y),
+                to,
+            ],
+            false,
+            Color32::TRANSPARENT,
+            Stroke::new(2.0_f32, SURFACE_HOVER),
+        );
+        painter.add(curve);
+    }
+
+    // 2. Les bulles.
+    let mut action: Option<(String, &'static str)> = None;
+    for item in &placed {
+        let node = &ws.tree[item.index];
+        let branch = &node.branch;
+        let rect = bubble_at(item.column, item.row);
+        let ghost = node.archived.is_some();
+        let selected = ws.selected_branch.as_deref() == Some(branch.name.as_str());
+
+        let (fill, border, text_color) = if ghost {
+            (BACKGROUND, SURFACE_HOVER, DIM)
+        } else if branch.is_current {
+            (GREEN.gamma_multiply(0.18), GREEN, TEXT)
+        } else if branch.merged_into.is_some() {
+            (SURFACE, MAUVE.gamma_multiply(0.6), TEXT)
+        } else {
+            (SURFACE, BLUE.gamma_multiply(0.6), TEXT)
+        };
+        // La racine est un rectangle (le « projet »), les autres des bulles arrondies.
+        let radius = if node.depth == 0 { 6 } else { 18 };
+        painter.rect_filled(rect, CornerRadius::same(radius), fill);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(radius),
+            Stroke::new(
+                if selected { 3.0_f32 } else { 1.5 },
+                if selected { YELLOW } else { border },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let label = if ghost {
+            format!("✝ {}", branch.name)
+        } else {
+            branch.name.clone()
+        };
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(15.0),
+            text_color,
+        );
+        // Petite pastille sous la bulle : actuelle, fusionnée, supprimée.
+        let tag = if ghost {
+            Some(("supprimée", DIM))
+        } else if branch.is_current {
+            Some(("actuelle", GREEN))
+        } else if branch.merged_into.is_some() {
+            Some(("fusionnée", MAUVE))
+        } else {
+            None
+        };
+        if let Some((tag, color)) = tag {
+            painter.text(
+                rect.center_bottom() + Vec2::new(0.0, 9.0),
+                Align2::CENTER_CENTER,
+                tag,
+                FontId::proportional(11.0),
+                color,
+            );
+        }
+
+        let response = ui.interact(rect, ui.id().with(("bulle", &branch.name)), Sense::click());
+        if response.clicked() {
+            action = Some((branch.name.clone(), "choisir"));
+        }
+        response.context_menu(|ui| {
+            if let Some(chosen) = branch_menu(ui, branch.is_current, ghost) {
+                action = Some((branch.name.clone(), chosen));
+                ui.close_menu();
+            }
+        });
+    }
+
+    if let Some((name, what)) = action {
+        run_branch_action(ws, &name, what);
+    }
+}
+
+/// Le menu d'une branche ; renvoie l'action choisie.
+fn branch_menu(ui: &mut egui::Ui, is_current: bool, ghost: bool) -> Option<&'static str> {
+    let mut chosen = None;
+    if ghost {
+        if ui.button("🔀 Recréer cette branche").clicked() {
+            chosen = Some("recreer");
+        }
+        return chosen;
+    }
+    if !is_current && ui.button("🔀 Aller sur cette branche").clicked() {
+        chosen = Some("aller");
+    }
+    if ui.button("+ Créer une branche depuis celle-ci").clicked() {
+        chosen = Some("creer");
+    }
+    if !is_current {
+        if ui.button("⤵ Fusionner dans la branche actuelle…").clicked() {
+            chosen = Some("fusionner");
+        }
+        if ui.button("🗑 Supprimer (annulable)").clicked() {
+            chosen = Some("supprimer");
+        }
+    }
+    chosen
+}
+
+fn run_branch_action(ws: &mut Workspace, name: &str, what: &str) {
+    match what {
+        "choisir" => ws.select_branch(name),
+        "aller" => ws.switch_branch(name),
+        "creer" => {
+            ws.dialog = Some(Dialog::CreateBranch {
+                from: name.to_string(),
+                name: String::new(),
+            })
+        }
+        "fusionner" => ws.ask_merge(name),
+        "supprimer" => {
+            ws.dialog = Some(Dialog::ConfirmDelete {
+                branch: name.to_string(),
+            })
+        }
+        "recreer" => {
+            let result = ws.repo.restore_archived(name);
+            ws.notice = Some(match result {
+                Ok(text) => crate::state::Notice { ok: true, text },
+                Err(e) => crate::state::Notice {
+                    ok: false,
+                    text: e.to_string(),
+                },
+            });
+            ws.refresh();
+        }
+        _ => {}
+    }
+}
+
+/// Le panneau de droite : la branche choisie, ses actions et ses versions.
+fn branch_details(ui: &mut egui::Ui, ws: &mut Workspace) {
+    let Some(node) = ws.selected_node().cloned() else {
+        ui.label(RichText::new("Choisis une branche sur la carte.").color(DIM));
+        return;
+    };
+    let branch = &node.branch;
+    egui::Frame::default()
+        .fill(PANEL)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(14.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(&branch.name).size(20.0).strong());
+            if let Some(ghost) = &node.archived {
+                let status = if ghost.merged {
+                    "fusionnée"
+                } else {
+                    "abandonnée"
+                };
+                ui.label(RichText::new(format!("Supprimée · {status}")).color(DIM));
+                ui.label(format!("Dernier commit : {}", ghost.subject));
+                if ui.button("🔀 Recréer cette branche").clicked() {
+                    run_branch_action(ws, &branch.name, "recreer");
+                }
+                return;
+            }
+            if branch.is_current {
+                ui.label(RichText::new("● branche actuelle").color(GREEN));
+            }
+            if let Some(parent) = &branch.merged_into {
+                ui.label(RichText::new(format!("✔ fusionnée dans {parent}")).color(MAUVE));
+            }
+            ui.label(RichText::new(format!("Dernier commit : {}", branch.subject)).color(DIM));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if !branch.is_current && ui.button("🔀 Aller dessus").clicked() {
+                    run_branch_action(ws, &branch.name, "aller");
+                }
+                if ui.button("+ Nouvelle branche").clicked() {
+                    run_branch_action(ws, &branch.name, "creer");
+                }
+                if !branch.is_current && ui.button("⤵ Fusionner").clicked() {
+                    run_branch_action(ws, &branch.name, "fusionner");
+                }
+            });
+        });
+
+    ui.add_space(10.0);
+    ui.label(RichText::new(format!("Versions ({})", ws.versions.len())).strong());
+    egui::ScrollArea::vertical()
+        .id_salt("versions")
+        .show(ui, |ui| {
+            for version in ws.versions.iter().rev() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("v{}", version.number))
+                            .color(BLUE)
+                            .strong(),
+                    );
+                    ui.label(&version.subject);
+                });
+                ui.label(
+                    RichText::new(format!(
+                        "      {} · {} · {}",
+                        version.short,
+                        version.author,
+                        relative_time(version.timestamp)
+                    ))
+                    .small()
+                    .color(DIM),
+                );
+            }
+        });
+}
+
+// --------------------------------------------------------------- Chronologie
+
+fn timeline_page(ui: &mut egui::Ui, ws: &mut Workspace) {
+    ui.label(RichText::new("Chronologie").size(18.0).strong());
+    ui.label(
+        RichText::new("Toutes tes actions avec rewind. Reviens juste avant n'importe laquelle.")
+            .color(DIM),
+    );
+    ui.add_space(8.0);
+    if ws.timeline.is_empty() {
+        ui.label(RichText::new("Aucune action pour l'instant.").color(DIM));
+        return;
+    }
+    let mut chosen = None;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for (i, entry) in ws.timeline.iter().enumerate() {
+            egui::Frame::default()
+                .fill(if i == 0 { SURFACE } else { PANEL })
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if i == 0 { "⏵" } else { "○" }).color(MAUVE));
+                        ui.label(RichText::new(relative_time(entry.timestamp)).color(DIM));
+                        ui.label(RichText::new(&entry.description).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Revenir juste avant").clicked() {
+                                chosen = Some(entry.clone());
+                            }
+                        });
+                    });
+                });
+            ui.add_space(4.0);
+        }
+    });
+    if let Some(entry) = chosen {
+        ws.ask_rewind(entry);
+    }
+}
+
+// ------------------------------------------------------------------ Fenêtres
+
+/// Les fenêtres de confirmation, centrées par-dessus la page.
+fn dialogs(ctx: &egui::Context, ws: &mut Workspace) {
+    let Some(dialog) = ws.dialog.take() else {
+        return;
+    };
+    // Par défaut la fenêtre reste ouverte ; une réponse la referme.
+    let mut keep = true;
+    let window = |title: &str| {
+        egui::Window::new(RichText::new(title).strong())
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .min_width(420.0)
+    };
+
+    let dialog = match dialog {
+        Dialog::ConfirmUndo { description } => {
+            window("Annuler ?").show(ctx, |ui| {
+                ui.label("Annuler cette action ?");
+                ui.label(RichText::new(format!("⏵ {description}")).strong());
+                ui.label(
+                    RichText::new("L'état actuel est sauvegardé avant : tu pourras rétablir.")
+                        .color(DIM),
+                );
+                match yes_no(ui, "Annuler l'action") {
+                    Some(true) => {
+                        keep = false;
+                        ws.undo();
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            });
+            Dialog::ConfirmUndo { description }
+        }
+        Dialog::Rewind { entry, preview } => {
+            window("Revenir en arrière ?").show(ctx, |ui| {
+                ui.label("Revenir à l'état juste avant :");
+                ui.label(RichText::new(format!("⏵ {}", entry.description)).strong());
+                preview_ui(ui, &preview);
+                match yes_no(ui, "Revenir") {
+                    Some(true) => {
+                        keep = false;
+                        ws.rewind(&entry);
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            });
+            Dialog::Rewind { entry, preview }
+        }
+        Dialog::CreateBranch { from, mut name } => {
+            window("Nouvelle branche").show(ctx, |ui| {
+                ui.label(format!("Créer une branche depuis {from} :"));
+                let field =
+                    ui.add(egui::TextEdit::singleline(&mut name).hint_text("nom de la branche"));
+                field.request_focus();
+                let entered = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                match yes_no(ui, "Créer") {
+                    Some(true) => {
+                        keep = false;
+                        ws.create_branch(&name, &from);
+                    }
+                    Some(false) => keep = false,
+                    None if entered && !name.trim().is_empty() => {
+                        keep = false;
+                        ws.create_branch(&name, &from);
+                    }
+                    None => {}
+                }
+            });
+            Dialog::CreateBranch { from, name }
+        }
+        Dialog::ConfirmDelete { branch } => {
+            window("Supprimer ?").show(ctx, |ui| {
+                ui.label(format!("Supprimer la branche {branch} ?"));
+                ui.label(
+                    RichText::new("Son travail reste sauvegardé : tu pourras annuler.").color(DIM),
+                );
+                match yes_no(ui, "Supprimer") {
+                    Some(true) => {
+                        keep = false;
+                        ws.delete_branch(&branch);
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            });
+            Dialog::ConfirmDelete { branch }
+        }
+        Dialog::Merge { preview } => {
+            window("Fusionner ?").show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Fusionner {} dans {} ?", preview.source, preview.target))
+                        .strong(),
+                );
+                ui.label(RichText::new(format!("{} commit(s) apporté(s) :", preview.commits.len())).color(DIM));
+                for subject in preview.commits.iter().rev().take(6) {
+                    ui.label(RichText::new(format!("  + {subject}")).color(GREEN));
+                }
+                ui.label(RichText::new(format!("{} fichier(s) modifié(s)", preview.changes.len())).color(DIM));
+                if preview.conflicts.is_empty() {
+                    ui.label(RichText::new("✔ Aucun conflit").color(GREEN));
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "⚠ {} conflit(s) : {}. Leur résolution se fait dans le terminal pour l'instant.",
+                            preview.conflicts.len(),
+                            preview.conflicts.join(", ")
+                        ))
+                        .color(RED),
+                    );
+                }
+                match yes_no(ui, "Fusionner") {
+                    Some(true) => {
+                        keep = false;
+                        ws.merge(&preview.source);
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            });
+            Dialog::Merge { preview }
+        }
+        Dialog::Push { preview } => {
+            window("Envoyer ?").show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Envoyer {} sur {} ?", preview.branch, preview.target))
+                        .strong(),
+                );
+                for subject in preview.commits.iter().rev().take(8) {
+                    ui.label(RichText::new(format!("  ⬆ {subject}")).color(YELLOW));
+                }
+                ui.label(
+                    RichText::new("⚠ Un envoi ne peut pas être annulé : d'autres pourront récupérer ces commits.")
+                        .color(YELLOW),
+                );
+                match yes_no(ui, "Envoyer") {
+                    Some(true) => {
+                        keep = false;
+                        ws.push();
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            });
+            Dialog::Push { preview }
+        }
+    };
+    if keep && ws.dialog.is_none() {
+        ws.dialog = Some(dialog);
+    }
+}
+
+/// Deux boutons : l'action, et « Non ». `Some(true)` : action, `Some(false)` : non.
+fn yes_no(ui: &mut egui::Ui, action: &str) -> Option<bool> {
+    ui.add_space(8.0);
+    let mut answer = None;
+    ui.horizontal(|ui| {
+        let yes = egui::Button::new(RichText::new(action).strong()).fill(BLUE.gamma_multiply(0.35));
+        if ui.add(yes).clicked() {
+            answer = Some(true);
+        }
+        if ui.button("Non").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            answer = Some(false);
+        }
+    });
+    answer
+}
+
+/// L'aperçu d'un retour en arrière : ce qui va changer.
+fn preview_ui(ui: &mut egui::Ui, preview: &RestorePreview) {
+    ui.add_space(6.0);
+    if preview.is_empty() {
+        ui.label(RichText::new("Aucun changement : tu es déjà dans cet état.").color(GREEN));
+        return;
+    }
+    ui.label(RichText::new("Ce qui va changer :").strong());
+    if let Some((from, to)) = &preview.branch {
+        ui.label(format!("  Branche : {from} ⏵ {to}"));
+    }
+    if let Some((from, to)) = &preview.commit {
+        ui.label(format!("  Commit : {from} ⏵ {to}"));
+    }
+    for (change, path) in preview.changes.iter().take(8) {
+        let (text, color) = match change {
+            Change::Added => (format!("  + {path}  sera recréé"), GREEN),
+            Change::Deleted => (format!("  - {path}  sera supprimé"), RED),
+            _ => (format!("  ~ {path}  sera modifié"), YELLOW),
+        };
+        ui.label(RichText::new(text).color(color));
+    }
+}

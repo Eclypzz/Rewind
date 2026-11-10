@@ -1,0 +1,19 @@
+[package]
+name = "rewind-gui"
+description = "rewind en vraie application : la carte du projet, les fichiers et la chronologie"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rewind-core = { path = "../core" }
+# egui : interface 100 % Rust dessinée par la carte graphique, sans navigateur
+# embarqué (contrairement à Tauri ou Electron) : peu de mémoire, démarrage rapide.
+# eframe est le « cadre » qui ouvre la fenêtre et fait tourner egui.
+eframe = "0.31"
+
+[dev-dependencies]
+# Outil de test officiel d'egui : dessine l'interface en mémoire (sans écran),
+# pour vérifier ce qui s'affiche et produire les captures du README.
+egui_kittest = { version = "0.31", features = ["wgpu"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

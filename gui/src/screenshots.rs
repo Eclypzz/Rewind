@@ -1,0 +1,68 @@
+//! Captures de l'interface, dessinées en mémoire (sans écran) par egui_kittest.
+//!
+//! Pour régénérer les images du README :
+//! `cargo test -p rewind-gui -- --ignored capturer_l_interface`
+
+use std::path::Path;
+
+use eframe::egui::{self, Vec2};
+use egui_kittest::Harness;
+use rewind_core::{create_sandbox, Repo};
+
+use crate::state::{Page, Workspace};
+use crate::{theme, views};
+
+/// Dessine une page du bac à sable et l'enregistre en PNG.
+fn capture(workspace: Workspace, page: Page, path: &Path) {
+    let mut workspace = workspace;
+    workspace.page = page;
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(1240.0, 760.0))
+        .build_state(
+            |ctx: &egui::Context, ws: &mut Workspace| {
+                theme::apply(ctx);
+                views::workspace(ctx, ws);
+            },
+            workspace,
+        );
+    harness.run();
+    let image = harness.render().expect("rendu en mémoire");
+    image.save(path).expect("enregistrement de la capture");
+}
+
+#[test]
+#[ignore]
+fn capturer_l_interface() {
+    let parent = std::env::temp_dir().join(format!(
+        "rewind-captures-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&parent).unwrap();
+    let dir = create_sandbox(&parent).unwrap();
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs");
+    std::fs::create_dir_all(&docs).unwrap();
+
+    // Quelques actions, pour que la chronologie ne soit pas vide.
+    let mut workspace = Workspace::new(Repo::discover(&dir).unwrap());
+    workspace.stage_all();
+    workspace.undo();
+    let entry = workspace.repo.status().unwrap().files[0].clone();
+    workspace.toggle_file(&entry, false);
+    workspace.select_branch("connexion");
+
+    for (page, name) in [
+        (Page::Files, "gui-fichiers.png"),
+        (Page::Tree, "gui-arbre.png"),
+        (Page::Timeline, "gui-chronologie.png"),
+    ] {
+        let ws = Workspace::new(Repo::discover(&dir).unwrap());
+        let mut ws = ws;
+        ws.select_branch("connexion");
+        capture(ws, page, &docs.join(name));
+        println!("Capture écrite : {}", docs.join(name).display());
+    }
+    std::fs::remove_dir_all(parent).ok();
+}

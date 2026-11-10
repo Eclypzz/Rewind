@@ -63,6 +63,24 @@ rewind
 Lancé hors d'un dépôt, rewind propose les **dépôts ouverts récemment**, ou d'en taper
 le chemin. Dans rewind, `o` ramène à cet écran pour changer de projet.
 
+### L'application graphique
+
+rewind existe aussi en vraie application, avec la carte du projet en bulles :
+
+![L'application graphique de rewind](docs/gui-arbre.png)
+
+```bash
+cargo install --path gui
+rewind-gui
+```
+
+Elle est écrite avec [egui](https://github.com/emilk/egui) : une interface 100 % Rust
+dessinée par la carte graphique, sans navigateur embarqué. Elle utilise le même `core`
+que la version terminal. Première version : fichiers, arbre (clic droit sur une bulle pour
+ses actions), chronologie, annuler, récupérer / envoyer. Les fonctions avancées
+(conflits, commit fautif, versions d'un fichier) sont pour l'instant dans le terminal.
+Options : `rewind-gui <dossier>`, `--bac-a-sable`, `--page arbre`.
+
 ### Essayer sans risque : le bac à sable
 
 ```bash

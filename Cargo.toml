@@ -1,9 +1,10 @@
 # Workspace Cargo : regroupe plusieurs "crates" (paquets Rust) dans un seul projet.
 # - core : toute la logique Git (aucun affichage)
 # - tui  : l'interface dans le terminal, qui utilise core
+# - gui  : l'interface graphique (fenêtres), qui utilise le même core
 [workspace]
 resolver = "2"
-members = ["core", "tui"]
+members = ["core", "tui", "gui"]
 
 [workspace.package]
 version = "0.1.0"

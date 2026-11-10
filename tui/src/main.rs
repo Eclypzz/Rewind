@@ -4,11 +4,15 @@ mod app;
 mod ui;
 
 use std::env;
+use std::io::stdout;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
+};
+use ratatui::crossterm::execute;
 use ratatui::DefaultTerminal;
 use rewind_core::Repo;
 
@@ -41,7 +45,11 @@ fn main() -> ExitCode {
     // `ratatui::init()` passe le terminal en mode plein écran ;
     // `restore()` le remet dans son état normal, même si l'application a échoué.
     let mut terminal = ratatui::init();
+    // On demande aussi au terminal de nous envoyer la souris (clics, molette).
+    // Si le terminal ne le permet pas, rewind reste utilisable au clavier.
+    let _ = execute!(stdout(), EnableMouseCapture);
     let result = run(&mut terminal, &mut app);
+    let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
 
     match result {
@@ -61,11 +69,11 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
         // On attend une touche au maximum 250 ms, puis on redessine quand même :
         // ça permet le rafraîchissement automatique.
         if event::poll(Duration::from_millis(250))? {
-            if let Event::Key(key) = event::read()? {
+            match event::read()? {
                 // Sous Windows, chaque touche envoie "appui" ET "relâchement" : on ne garde que l'appui.
-                if key.kind == KeyEventKind::Press {
-                    app.on_key(key);
-                }
+                Event::Key(key) if key.kind == KeyEventKind::Press => app.on_key(key),
+                Event::Mouse(mouse) => app.on_mouse(mouse),
+                _ => {}
             }
         }
 

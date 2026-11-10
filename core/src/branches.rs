@@ -81,8 +81,11 @@ impl Repo {
 
         let names: Vec<String> = branches.iter().map(|b| b.name.clone()).collect();
         let root = root_branch(&names);
+        // Toutes les filiations notées sont lues en un seul appel à Git :
+        // l'arbre est rafraîchi souvent, chaque appel compte.
+        let noted = self.rewind_parents()?;
         for branch in &mut branches {
-            branch.parent = self.parent_of(&branch.name, &names, root.as_deref());
+            branch.parent = self.parent_of(&branch.name, &names, root.as_deref(), &noted);
         }
         Ok(branches)
     }
@@ -290,17 +293,22 @@ impl Repo {
     }
 
     /// Trouve le parent d'une branche (voir l'explication en haut du fichier).
-    fn parent_of(&self, name: &str, existing: &[String], root: Option<&str>) -> Option<String> {
+    fn parent_of(
+        &self,
+        name: &str,
+        existing: &[String],
+        root: Option<&str>,
+        noted: &[(String, String)],
+    ) -> Option<String> {
         if Some(name) == root {
             return None;
         }
         let is_candidate = |parent: &str| parent != name && existing.iter().any(|b| b == parent);
 
         // 1. Filiation notée par rewind.
-        if let Ok(parent) = self.run(&["config", "--get", &format!("branch.{name}.rewindParent")]) {
-            let parent = parent.trim();
+        if let Some((_, parent)) = noted.iter().find(|(branch, _)| branch == name) {
             if is_candidate(parent) {
-                return Some(parent.to_string());
+                return Some(parent.clone());
             }
         }
 

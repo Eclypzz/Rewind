@@ -1,13 +1,22 @@
-//! État de l'application et réaction aux touches.
+//! État de l'application et réaction aux touches et à la souris.
 //! Ce fichier ne dessine rien : c'est le rôle de `ui.rs`.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use rewind_core::{FileEntry, GitError, JournalEntry, Repo, RepoStatus, RestorePreview};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
+use rewind_core::{
+    BranchNode, FileEntry, GitError, JournalEntry, Repo, RepoStatus, RestorePreview, Version,
+};
 
 /// Délai entre deux rafraîchissements automatiques.
 const AUTO_REFRESH: Duration = Duration::from_secs(2);
+
+/// Nombre maximum de versions affichées pour une branche.
+const VERSIONS_LIMIT: usize = 50;
 
 /// Les trois panneaux de fichiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,14 +50,61 @@ pub enum View {
     Files,
     /// La liste de toutes les actions passées.
     Timeline,
+    /// La carte des branches et leurs versions.
+    Tree,
+}
+
+/// Les entrées du menu d'une branche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuItem {
+    Switch,
+    Create,
+    Rename,
+    Delete,
+    /// Affiché pour montrer la suite, mais prévu en V2.
+    Merge,
+}
+
+impl MenuItem {
+    /// Entrées proposées pour une branche (on ne quitte ni ne supprime la branche actuelle).
+    pub fn for_branch(is_current: bool) -> Vec<MenuItem> {
+        let mut items = Vec::new();
+        if !is_current {
+            items.push(MenuItem::Switch);
+        }
+        items.extend([MenuItem::Create, MenuItem::Rename]);
+        if !is_current {
+            items.push(MenuItem::Delete);
+        }
+        items.push(MenuItem::Merge);
+        items
+    }
+
+    pub fn is_enabled(self) -> bool {
+        self != MenuItem::Merge
+    }
+}
+
+/// Ce que l'utilisateur est en train de saisir.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputKind {
+    Commit,
+    CreateBranch { from: String },
+    RenameBranch { old: String },
 }
 
 /// Ce que l'utilisateur est en train de faire.
 pub enum Mode {
     /// Navigation normale dans le HUD.
     Normal,
-    /// Saisie du message de commit.
-    Commit { message: String },
+    /// Saisie de texte (message de commit, nom de branche…).
+    Input { kind: InputKind, text: String },
+    /// Menu d'actions d'une branche.
+    BranchMenu {
+        branch: String,
+        items: Vec<MenuItem>,
+        selected: usize,
+    },
     /// Confirmation avant d'annuler la dernière action.
     ConfirmUndo { description: String },
     /// Confirmation avant de revenir à un point de la chronologie, avec l'aperçu.
@@ -58,6 +114,8 @@ pub enum Mode {
         steps: usize,
         preview: RestorePreview,
     },
+    /// Confirmation avant de supprimer une branche.
+    ConfirmDelete { branch: String },
 }
 
 /// Message temporaire affiché en bas de l'écran.
@@ -72,6 +130,10 @@ pub struct App {
     pub status: Option<RepoStatus>,
     /// Journal des actions, de la plus RÉCENTE à la plus ancienne.
     pub timeline: Vec<JournalEntry>,
+    /// Arbre des branches, dans l'ordre d'affichage.
+    pub tree: Vec<BranchNode>,
+    /// Versions de la branche sélectionnée dans l'arbre.
+    pub versions: Vec<Version>,
     pub flash: Option<Flash>,
     pub mode: Mode,
     pub view: View,
@@ -81,6 +143,11 @@ pub struct App {
     pub selected: [usize; 3],
     /// Ligne sélectionnée dans la chronologie.
     pub timeline_selected: usize,
+    /// Ligne sélectionnée dans l'arbre.
+    pub tree_selected: usize,
+    /// Zone où l'arbre a été dessiné, pour savoir sur quelle ligne on clique.
+    /// `Cell` permet de la mettre à jour pendant le dessin, qui n'a qu'un accès en lecture.
+    pub tree_area: Cell<Rect>,
     pub should_quit: bool,
     last_refresh: Instant,
 }
@@ -91,12 +158,16 @@ impl App {
             repo,
             status: None,
             timeline: Vec::new(),
+            tree: Vec::new(),
+            versions: Vec::new(),
             flash: None,
             mode: Mode::Normal,
             view: View::Files,
             focus: Panel::Unstaged,
             selected: [0; 3],
             timeline_selected: 0,
+            tree_selected: 0,
+            tree_area: Cell::new(Rect::default()),
             should_quit: false,
             last_refresh: Instant::now(),
         };
@@ -121,7 +192,12 @@ impl App {
         }
     }
 
-    /// Relit l'état du dépôt et le journal.
+    /// Branche sélectionnée dans l'arbre.
+    pub fn selected_branch(&self) -> Option<&BranchNode> {
+        self.tree.get(self.tree_selected)
+    }
+
+    /// Relit l'état du dépôt et le journal (et l'arbre, s'il est affiché).
     pub fn refresh(&mut self) {
         match self.repo.status() {
             Ok(status) => self.status = Some(status),
@@ -131,6 +207,10 @@ impl App {
         if let Ok(mut journal) = self.repo.journal() {
             journal.reverse();
             self.timeline = journal;
+        }
+        // L'arbre demande plusieurs appels à Git : on ne le relit que s'il est visible.
+        if self.view == View::Tree {
+            self.refresh_tree();
         }
 
         // Si des éléments ont disparu, la sélection ne doit pas dépasser la liste.
@@ -143,6 +223,26 @@ impl App {
             .timeline_selected
             .min(self.timeline.len().saturating_sub(1));
         self.last_refresh = Instant::now();
+    }
+
+    fn refresh_tree(&mut self) {
+        match self.repo.branch_tree() {
+            Ok(tree) => self.tree = tree,
+            Err(e) => self.flash = Some(Flash::Error(e.to_string())),
+        }
+        self.tree_selected = self.tree_selected.min(self.tree.len().saturating_sub(1));
+        self.load_versions();
+    }
+
+    /// Charge les versions de la branche sélectionnée.
+    fn load_versions(&mut self) {
+        self.versions = match self.selected_branch() {
+            Some(node) => self
+                .repo
+                .branch_versions(&node.branch.name, VERSIONS_LIMIT)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
     }
 
     /// Appelé à chaque tour de boucle : rafraîchit si nécessaire.
@@ -160,15 +260,61 @@ impl App {
         // `std::mem::replace` sort le mode actuel pour pouvoir le modifier librement.
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Normal => self.on_key_normal(key.code),
-            Mode::Commit { message } => self.on_key_commit(key.code, message),
-            mode @ (Mode::ConfirmUndo { .. } | Mode::ConfirmRewind { .. }) => {
-                self.on_key_confirm(key.code, mode)
-            }
+            Mode::Input { kind, text } => self.on_key_input(key.code, kind, text),
+            Mode::BranchMenu {
+                branch,
+                items,
+                selected,
+            } => self.on_key_menu(key.code, branch, items, selected),
+            mode @ (Mode::ConfirmUndo { .. }
+            | Mode::ConfirmRewind { .. }
+            | Mode::ConfirmDelete { .. }) => self.on_key_confirm(key.code, mode),
         }
     }
 
+    /// La souris : utilisée dans l'arbre (clic, clic droit, molette).
+    pub fn on_mouse(&mut self, mouse: MouseEvent) {
+        if self.view != View::Tree || !matches!(self.mode, Mode::Normal) {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollDown => self.move_tree_selection(1),
+            MouseEventKind::ScrollUp => self.move_tree_selection(-1),
+            MouseEventKind::Down(button) => {
+                let Some(index) = self.tree_row_at(mouse.column, mouse.row) else {
+                    return;
+                };
+                self.tree_selected = index;
+                self.load_versions();
+                if button == MouseButton::Right {
+                    self.open_branch_menu();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ligne de l'arbre sous le pointeur, si le clic tombe dessus.
+    fn tree_row_at(&self, column: u16, row: u16) -> Option<usize> {
+        let area = self.tree_area.get();
+        // L'intérieur du cadre : on retire la bordure (1 caractère de chaque côté).
+        let inside = column > area.x
+            && column < area.x + area.width.saturating_sub(1)
+            && row > area.y
+            && row < area.y + area.height.saturating_sub(1);
+        if !inside {
+            return None;
+        }
+        // Même calcul de défilement que la liste dessinée : la ligne sélectionnée
+        // reste visible, donc la liste commence plus bas si elle est longue.
+        let visible = area.height.saturating_sub(2) as usize;
+        let offset = (self.tree_selected + 1).saturating_sub(visible);
+        let index = offset + (row - area.y - 1) as usize;
+        (index < self.tree.len()).then_some(index)
+    }
+
     fn on_key_normal(&mut self, code: KeyCode) {
-        // Touches communes aux deux vues.
+        // Touches communes à toutes les vues.
         match code {
             KeyCode::Char('q') => {
                 self.should_quit = true;
@@ -179,11 +325,11 @@ impl App {
                 return;
             }
             KeyCode::Char('t') => {
-                self.view = match self.view {
-                    View::Files => View::Timeline,
-                    View::Timeline => View::Files,
-                };
-                self.timeline_selected = 0;
+                self.toggle_view(View::Timeline);
+                return;
+            }
+            KeyCode::Char('b') => {
+                self.toggle_view(View::Tree);
                 return;
             }
             KeyCode::Char('u') => {
@@ -205,6 +351,28 @@ impl App {
         match self.view {
             View::Files => self.on_key_files(code),
             View::Timeline => self.on_key_timeline(code),
+            View::Tree => self.on_key_tree(code),
+        }
+    }
+
+    /// Affiche une vue, ou revient aux fichiers si elle est déjà affichée.
+    fn toggle_view(&mut self, view: View) {
+        if self.view == view {
+            self.view = View::Files;
+            return;
+        }
+        self.view = view;
+        match view {
+            View::Timeline => self.timeline_selected = 0,
+            View::Tree => {
+                self.refresh_tree();
+                // On se place sur la branche actuelle.
+                if let Some(i) = self.tree.iter().position(|n| n.branch.is_current) {
+                    self.tree_selected = i;
+                    self.load_versions();
+                }
+            }
+            View::Files => {}
         }
     }
 
@@ -229,8 +397,9 @@ impl App {
                             .into(),
                     ));
                 } else {
-                    self.mode = Mode::Commit {
-                        message: String::new(),
+                    self.mode = Mode::Input {
+                        kind: InputKind::Commit,
+                        text: String::new(),
                     };
                 }
             }
@@ -250,6 +419,103 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Char(' ') => self.ask_rewind(),
             _ => {}
+        }
+    }
+
+    fn on_key_tree(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => self.view = View::Files,
+            KeyCode::Down | KeyCode::Char('j') => self.move_tree_selection(1),
+            KeyCode::Up | KeyCode::Char('k') => self.move_tree_selection(-1),
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('m') => self.open_branch_menu(),
+            _ => {}
+        }
+    }
+
+    fn move_tree_selection(&mut self, delta: isize) {
+        let count = self.tree.len();
+        if count == 0 {
+            return;
+        }
+        let next = (self.tree_selected as isize + delta).clamp(0, count as isize - 1) as usize;
+        if next != self.tree_selected {
+            self.tree_selected = next;
+            self.load_versions();
+        }
+    }
+
+    fn open_branch_menu(&mut self) {
+        let Some(node) = self.selected_branch() else {
+            return;
+        };
+        self.mode = Mode::BranchMenu {
+            branch: node.branch.name.clone(),
+            items: MenuItem::for_branch(node.branch.is_current),
+            selected: 0,
+        };
+    }
+
+    fn on_key_menu(
+        &mut self,
+        code: KeyCode,
+        branch: String,
+        items: Vec<MenuItem>,
+        mut selected: usize,
+    ) {
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Down | KeyCode::Char('j') => {
+                selected = (selected + 1) % items.len();
+                self.mode = Mode::BranchMenu {
+                    branch,
+                    items,
+                    selected,
+                };
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                selected = (selected + items.len() - 1) % items.len();
+                self.mode = Mode::BranchMenu {
+                    branch,
+                    items,
+                    selected,
+                };
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => match items[selected] {
+                MenuItem::Switch => {
+                    let result = self.repo.switch_branch(&branch);
+                    self.after_action(result);
+                }
+                MenuItem::Create => {
+                    self.mode = Mode::Input {
+                        kind: InputKind::CreateBranch { from: branch },
+                        text: String::new(),
+                    }
+                }
+                MenuItem::Rename => {
+                    self.mode = Mode::Input {
+                        text: branch.clone(),
+                        kind: InputKind::RenameBranch { old: branch },
+                    }
+                }
+                MenuItem::Delete => self.mode = Mode::ConfirmDelete { branch },
+                MenuItem::Merge => {
+                    self.flash = Some(Flash::Error(
+                        "La fusion arrive en V2, avec un aperçu avant d'agir.".into(),
+                    ));
+                    self.mode = Mode::BranchMenu {
+                        branch,
+                        items,
+                        selected,
+                    };
+                }
+            },
+            _ => {
+                self.mode = Mode::BranchMenu {
+                    branch,
+                    items,
+                    selected,
+                }
+            }
         }
     }
 
@@ -274,26 +540,46 @@ impl App {
         }
     }
 
-    fn on_key_commit(&mut self, code: KeyCode, mut message: String) {
+    fn on_key_input(&mut self, code: KeyCode, kind: InputKind, mut text: String) {
         match code {
-            KeyCode::Esc => self.flash = Some(Flash::Success("Commit abandonné.".into())),
+            KeyCode::Esc => self.flash = Some(Flash::Success("Saisie abandonnée.".into())),
             KeyCode::Enter => {
-                let result = self.repo.commit(&message);
+                let value = text.trim();
+                let result = match &kind {
+                    InputKind::Commit => self.repo.commit(value),
+                    InputKind::CreateBranch { from } => self.repo.create_branch(value, from),
+                    InputKind::RenameBranch { old } => self.repo.rename_branch(old, value),
+                };
+                if let (Ok(_), InputKind::CreateBranch { .. } | InputKind::RenameBranch { .. }) =
+                    (&result, &kind)
+                {
+                    // On sélectionne la branche créée ou renommée dans l'arbre.
+                    let name = value.to_string();
+                    self.after_action(result);
+                    if let Some(i) = self.tree.iter().position(|n| n.branch.name == name) {
+                        self.tree_selected = i;
+                        self.load_versions();
+                    }
+                    return;
+                }
                 if result.is_err() {
                     // On garde la saisie pour pouvoir corriger.
-                    self.mode = Mode::Commit { message };
+                    self.mode = Mode::Input {
+                        kind,
+                        text: text.clone(),
+                    };
                 }
                 self.after_action(result);
             }
             KeyCode::Backspace => {
-                message.pop();
-                self.mode = Mode::Commit { message };
+                text.pop();
+                self.mode = Mode::Input { kind, text };
             }
             KeyCode::Char(c) => {
-                message.push(c);
-                self.mode = Mode::Commit { message };
+                text.push(c);
+                self.mode = Mode::Input { kind, text };
             }
-            _ => self.mode = Mode::Commit { message },
+            _ => self.mode = Mode::Input { kind, text },
         }
     }
 
@@ -302,10 +588,11 @@ impl App {
             KeyCode::Char('o') | KeyCode::Char('y') | KeyCode::Enter => {
                 let result = match &mode {
                     Mode::ConfirmRewind { entry, .. } => self.repo.rewind_to(entry),
+                    Mode::ConfirmDelete { branch } => self.repo.delete_branch(branch),
                     _ => self.repo.undo_last(),
                 };
                 if result.is_ok() {
-                    // Le retour en arrière vient d'apparaître en haut de la chronologie.
+                    // La nouvelle action vient d'apparaître en haut de la chronologie.
                     self.timeline_selected = 0;
                 }
                 self.after_action(result);

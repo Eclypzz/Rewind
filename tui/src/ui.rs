@@ -5,9 +5,9 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
-use rewind_core::{Change, FileEntry, RepoStatus, RestorePreview};
+use rewind_core::{BranchNode, Change, FileEntry, RepoStatus, RestorePreview};
 
-use crate::app::{App, Flash, Mode, Panel, View};
+use crate::app::{App, Flash, InputKind, MenuItem, Mode, Panel, View};
 
 /// En dessous de cette largeur, les panneaux s'empilent verticalement.
 const NARROW_WIDTH: u16 = 90;
@@ -24,6 +24,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     match (app.view, &app.status) {
         (View::Timeline, _) => draw_timeline(frame, body, app),
+        (View::Tree, _) => draw_tree(frame, body, app),
         (View::Files, Some(status)) if status.is_clean() => draw_clean(frame, body),
         (View::Files, Some(_)) => draw_files(frame, body, app),
         (View::Files, None) => frame.render_widget(
@@ -37,14 +38,202 @@ pub fn draw(frame: &mut Frame, app: &App) {
     // Les fenêtres surgissantes sont dessinées en dernier, par-dessus le reste.
     match &app.mode {
         Mode::Normal => {}
-        Mode::Commit { message } => draw_commit_popup(frame, message),
+        Mode::Input { kind, text } => draw_input_popup(frame, kind, text),
+        Mode::BranchMenu {
+            branch,
+            items,
+            selected,
+        } => draw_branch_menu(frame, app, branch, items, *selected),
         Mode::ConfirmUndo { description } => draw_undo_popup(frame, description),
         Mode::ConfirmRewind {
             entry,
             steps,
             preview,
         } => draw_rewind_popup(frame, &entry.description, *steps, preview),
+        Mode::ConfirmDelete { branch } => draw_delete_popup(frame, branch),
     }
+}
+
+/// Vue arbre : la carte des branches à gauche, les versions de la branche choisie à droite.
+fn draw_tree(frame: &mut Frame, area: Rect, app: &App) {
+    let [tree_area, versions_area] = if area.width < NARROW_WIDTH {
+        Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area)
+    } else {
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(area)
+    };
+    // On retient où l'arbre est dessiné, pour savoir sur quelle branche on clique.
+    app.tree_area.set(tree_area);
+
+    let block = Block::bordered()
+        .title(
+            format!(
+                " Arbre du projet ({} branche{}) ",
+                app.tree.len(),
+                plural(app.tree.len())
+            )
+            .bold(),
+        )
+        .border_type(BorderType::Thick)
+        .border_style(Style::new().fg(Color::Blue));
+
+    let items: Vec<ListItem> = app.tree.iter().map(tree_line).collect();
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶ ");
+    let mut state = ListState::default().with_selected(Some(app.tree_selected));
+    frame.render_stateful_widget(list, tree_area, &mut state);
+
+    draw_versions(frame, versions_area, app);
+}
+
+/// Une ligne de l'arbre : `│  ├─ f1.2  ● actuelle  ↑1`.
+fn tree_line(node: &BranchNode) -> ListItem<'static> {
+    let mut prefix = String::new();
+    for &ancestor_was_last in &node.ancestors_last {
+        prefix.push_str(if ancestor_was_last { "   " } else { "│  " });
+    }
+    if node.depth > 0 {
+        prefix.push_str(if node.is_last { "└─ " } else { "├─ " });
+    }
+
+    let branch = &node.branch;
+    let name = if branch.is_current {
+        branch.name.clone().green().bold()
+    } else {
+        Span::raw(branch.name.clone())
+    };
+    let mut spans = vec![prefix.dark_gray(), name];
+    if branch.is_current {
+        spans.push("  ● actuelle".green());
+    }
+    if node.depth == 0 {
+        spans.push("  racine du projet".dark_gray());
+    }
+    if branch.ahead > 0 {
+        spans.push(format!("  ↑{}", branch.ahead).yellow());
+    }
+    if branch.behind > 0 {
+        spans.push(format!("  ↓{}", branch.behind).magenta());
+    }
+    ListItem::new(Line::from(spans))
+}
+
+/// Panneau des versions : les commits propres à la branche, numérotés.
+fn draw_versions(frame: &mut Frame, area: Rect, app: &App) {
+    let name = app
+        .selected_branch()
+        .map(|n| n.branch.name.as_str())
+        .unwrap_or("?");
+    let block = Block::bordered()
+        .title(format!(" Versions de {name} ({}) ", app.versions.len()).bold())
+        .border_style(Style::new().fg(Color::Blue));
+
+    if app.versions.is_empty() {
+        let text = vec![
+            Line::default(),
+            Line::from("Aucune version propre à cette branche.").centered(),
+            Line::from("Ses commits apparaîtront ici, numérotés.".dark_gray()).centered(),
+        ];
+        frame.render_widget(Paragraph::new(text).block(block), area);
+        return;
+    }
+
+    let now = unix_now();
+    let items: Vec<ListItem> = app
+        .versions
+        .iter()
+        .map(|version| {
+            ListItem::new(Line::from(vec![
+                format!("{:>3}  ", version.number).blue().bold(),
+                format!("{}  ", version.short).dark_gray(),
+                Span::raw(version.subject.clone()),
+                format!("  {}", relative_time(now, version.timestamp)).dark_gray(),
+            ]))
+        })
+        .collect();
+    frame.render_widget(List::new(items).block(block), area);
+}
+
+/// Menu d'actions d'une branche, à côté de l'arbre.
+fn draw_branch_menu(
+    frame: &mut Frame,
+    app: &App,
+    branch: &str,
+    items: &[MenuItem],
+    selected: usize,
+) {
+    let lines: Vec<ListItem> = items
+        .iter()
+        .map(|item| {
+            let label = match item {
+                MenuItem::Switch => "⎇  Aller sur cette branche".to_string(),
+                MenuItem::Create => format!("+  Créer une branche depuis {branch}"),
+                MenuItem::Rename => "✎  Renommer".to_string(),
+                MenuItem::Delete => "-  Supprimer (annulable)".to_string(),
+                MenuItem::Merge => "⤵  Fusionner…  (V2)".to_string(),
+            };
+            if item.is_enabled() {
+                ListItem::new(label)
+            } else {
+                ListItem::new(label.dark_gray())
+            }
+        })
+        .collect();
+
+    // Le menu s'ouvre à droite de l'arbre, à hauteur de la branche choisie.
+    let tree = app.tree_area.get();
+    let width = 44;
+    let height = items.len() as u16 + 2;
+    let screen = frame.area();
+    let visible = tree.height.saturating_sub(2) as usize;
+    let offset = (app.tree_selected + 1).saturating_sub(visible);
+    let row = tree.y + 1 + (app.tree_selected - offset) as u16;
+    let area = Rect {
+        x: (tree.x + 6).min(screen.width.saturating_sub(width)),
+        y: (row + 1).min(screen.height.saturating_sub(height)),
+        width: width.min(screen.width),
+        height: height.min(screen.height),
+    };
+
+    let block = Block::bordered()
+        .title(format!(" {branch} ").bold())
+        .border_style(Style::new().fg(Color::Blue));
+    let list = List::new(lines)
+        .block(block)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶ ");
+    let mut state = ListState::default().with_selected(Some(selected));
+    frame.render_widget(Clear, area);
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_delete_popup(frame: &mut Frame, branch: &str) {
+    let area = popup_area(frame.area(), 70, 8);
+    let block = Block::bordered()
+        .title(" Supprimer ? ".bold())
+        .border_style(Style::new().fg(Color::Red));
+    let text = vec![
+        Line::from(vec![
+            Span::raw("Supprimer la branche "),
+            branch.to_string().bold(),
+            Span::raw(" ?"),
+        ]),
+        Line::default(),
+        Line::from("Son travail reste sauvegardé : u pour la restaurer."),
+        Line::default(),
+        Line::from(vec![
+            " o ".black().on_gray(),
+            " oui   ".into(),
+            " n ".black().on_gray(),
+            " non".into(),
+        ]),
+    ];
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: true }).block(block),
+        area,
+    );
 }
 
 /// Vue chronologie : toutes les actions, la plus récente en haut.
@@ -318,6 +507,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("a", "tout indexer"),
             ("c", "commit"),
             ("u", "annuler"),
+            ("b", "arbre"),
             ("t", "chronologie"),
             ("⇥", "panneau"),
             ("q", "quitter"),
@@ -326,7 +516,16 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("↑↓", "choisir"),
             ("Entrée", "revenir juste avant"),
             ("u", "annuler"),
+            ("b", "arbre"),
             ("t", "fichiers"),
+            ("q", "quitter"),
+        ],
+        View::Tree => &[
+            ("↑↓", "choisir"),
+            ("Entrée / clic droit", "menu"),
+            ("u", "annuler"),
+            ("t", "chronologie"),
+            ("b", "fichiers"),
             ("q", "quitter"),
         ],
     };
@@ -339,13 +538,23 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(vec![flash, Line::from(hints)]), area);
 }
 
-fn draw_commit_popup(frame: &mut Frame, message: &str) {
+fn draw_input_popup(frame: &mut Frame, kind: &InputKind, text: &str) {
+    let (title, color) = match kind {
+        InputKind::Commit => (" Message du commit ".to_string(), Color::Green),
+        InputKind::CreateBranch { from } => {
+            (format!(" Nouvelle branche depuis {from} "), Color::Blue)
+        }
+        InputKind::RenameBranch { old } => (format!(" Renommer la branche {old} "), Color::Blue),
+    };
     let area = popup_area(frame.area(), 70, 6);
     let block = Block::bordered()
-        .title(" Message du commit ".bold())
-        .border_style(Style::new().fg(Color::Green));
+        .title(title.bold())
+        .border_style(Style::new().fg(color));
     let text = vec![
-        Line::from(vec![Span::raw(message.to_string()), "█".green()]),
+        Line::from(vec![
+            Span::raw(text.to_string()),
+            Span::styled("█", Style::new().fg(color)),
+        ]),
         Line::default(),
         Line::from("Entrée valider · Échap abandonner".dark_gray()),
     ];
@@ -591,6 +800,86 @@ mod tests {
 
         // Écran étroit : les panneaux s'empilent.
         println!("--- Écran étroit ---\n{}", render(&app, 60, 24));
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn l_arbre_des_branches_au_clavier_et_a_la_souris() {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let dir = demo_repo();
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+
+        // b : la vue arbre, placée sur la branche actuelle.
+        press(&mut app, KeyCode::Char('b'));
+        let screen = render(&app, 110, 22);
+        println!("--- Arbre ---\n{screen}");
+        assert!(screen.contains("Arbre du projet (1 branche)"));
+        assert!(screen.contains("main  ● actuelle  racine du projet"));
+        assert!(screen.contains("Versions de main (1)"));
+        assert!(screen.contains("1  "), "la version 1 est numérotée");
+
+        // Entrée : le menu de main (pas de « Aller sur » ni « Supprimer » : c'est la branche actuelle).
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 110, 22);
+        println!("--- Menu de main ---\n{screen}");
+        assert!(screen.contains("Créer une branche depuis main"));
+        assert!(screen.contains("Fusionner…  (V2)"));
+        assert!(!screen.contains("Aller sur cette branche"));
+
+        // Créer f1 depuis main.
+        press(&mut app, KeyCode::Enter);
+        for c in "f1".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        let screen = render(&app, 110, 22);
+        println!("--- Saisie du nom ---\n{screen}");
+        assert!(screen.contains("Nouvelle branche depuis main"));
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 110, 22);
+        println!("--- f1 créée ---\n{screen}");
+        assert!(screen.contains("└─ f1"));
+        assert_eq!(app.selected_branch().unwrap().branch.name, "f1");
+
+        // Menu de f1 → « Aller sur cette branche » (première entrée).
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.repo.current_branch().as_deref(), Some("f1"));
+
+        // Clic droit sur main (première ligne de l'arbre) : son menu s'ouvre.
+        let area = app.tree_area.get();
+        app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: area.x + 4,
+            row: area.y + 1,
+            modifiers: KeyModifiers::NONE,
+        });
+        let screen = render(&app, 110, 22);
+        println!("--- Clic droit sur main ---\n{screen}");
+        assert_eq!(app.selected_branch().unwrap().branch.name, "main");
+        assert!(screen.contains("Aller sur cette branche"));
+
+        // Retour sur main, puis suppression de f1 avec confirmation, puis annulation.
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down); // f1
+        press(&mut app, KeyCode::Enter); // menu de f1
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down); // Aller, Créer, Renommer → Supprimer
+        }
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 110, 22);
+        println!("--- Confirmation de suppression ---\n{screen}");
+        assert!(screen.contains("Supprimer la branche f1 ?"));
+        press(&mut app, KeyCode::Char('o'));
+        assert!(
+            !render(&app, 110, 22).contains("└─ f1"),
+            "f1 a disparu de l'arbre"
+        );
+
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('o'));
+        assert!(render(&app, 110, 22).contains("└─ f1"), "u restaure f1");
 
         std::fs::remove_dir_all(dir).ok();
     }

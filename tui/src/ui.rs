@@ -1,5 +1,7 @@
 //! Dessin de l'interface (le HUD).
 
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -11,14 +13,23 @@ use rewind_core::{
 };
 
 use crate::app::{
-    unix_now, App, AssembleStage, AssemblyDraft, Flash, InputKind, MenuItem, Mode, Panel,
-    TimelineTab, View, HISTORY_MENU, SAVE_MENU, TRASH_MENU,
+    unix_now, App, AssembleStage, AssemblyDraft, ClickAction, Clickable, Flash, InputKind,
+    MenuItem, Mode, Panel, TimelineTab, View, HISTORY_MENU, SAVE_MENU, TRASH_MENU,
 };
 
 /// En dessous de cette largeur, les panneaux s'empilent verticalement.
 const NARROW_WIDTH: u16 = 90;
 
 pub fn draw(frame: &mut Frame, app: &App) {
+    // Les zones cliquables sont refaites à chaque dessin : elles suivent toujours
+    // ce qui est réellement affiché, même si la fenêtre change de taille.
+    app.clickables.borrow_mut().clear();
+    draw_screen(frame, app);
+    // En dernier : tout ce qui ressemble à une touche (« o », « u »…) devient un bouton.
+    register_key_buttons(frame.buffer_mut(), app);
+}
+
+fn draw_screen(frame: &mut Frame, app: &App) {
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(5),
         Constraint::Min(5),
@@ -70,6 +81,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Mode::ConfirmPush { preview } => draw_push_popup(frame, preview),
         Mode::HistoryMenu { entry, selected } => draw_choice(
             frame,
+            app,
             &format!("{} — {}", entry.short, entry.description),
             &HISTORY_MENU,
             *selected,
@@ -83,6 +95,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         ),
         Mode::SaveMenu { save, selected } => draw_choice(
             frame,
+            app,
             &format!("Sauvegarde auto {} — {}", save.short, save.branch),
             &SAVE_MENU,
             *selected,
@@ -93,6 +106,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             selected,
         } => draw_choice(
             frame,
+            app,
             &format!("Quel fichier restaurer depuis {} ?", save.short),
             files,
             *selected,
@@ -111,6 +125,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         ),
         Mode::TrashMenu { entry, selected } => draw_choice(
             frame,
+            app,
             &format!("Ombre de {}", entry.branch),
             &TRASH_MENU,
             *selected,
@@ -134,7 +149,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 ),
             };
             let labels: Vec<&str> = options.iter().map(|o| o.display.as_str()).collect();
-            draw_choice(frame, &title, &labels, *selected)
+            draw_choice(frame, app, &title, &labels, *selected)
         }
         Mode::ConfirmAssembly {
             draft,
@@ -158,6 +173,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 .collect();
             draw_choice(
                 frame,
+                app,
                 "Quelle est la dernière version qui marchait ?",
                 &labels,
                 *selected,
@@ -391,6 +407,13 @@ fn draw_file_history(frame: &mut Frame, area: Rect, app: &App) {
         .highlight_symbol("▶ ");
     let mut state = ListState::default().with_selected(Some(selected));
     frame.render_stateful_widget(list, list_area, &mut state);
+    register_rows(
+        app,
+        inner(list_area),
+        count,
+        Some(selected),
+        ClickAction::ListRow,
+    );
 
     // Ce que la version choisie a changé.
     let lines: Vec<Line> = app
@@ -483,6 +506,7 @@ fn draw_conflicts(frame: &mut Frame, area: Rect, app: &App) {
     let selected = (left > 0).then_some(app.conflict_selected);
     let mut state = ListState::default().with_selected(selected);
     frame.render_stateful_widget(list, files_area, &mut state);
+    register_rows(app, inner(files_area), left, selected, ClickAction::ListRow);
 
     // À droite : les deux versions de chaque conflit du fichier choisi.
     let key = |k: &str| format!(" {k} ").black().on_gray();
@@ -809,7 +833,13 @@ fn draw_bisect(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Petite fenêtre de choix au centre de l'écran.
-fn draw_choice<S: AsRef<str>>(frame: &mut Frame, title: &str, options: &[S], selected: usize) {
+fn draw_choice<S: AsRef<str>>(
+    frame: &mut Frame,
+    app: &App,
+    title: &str,
+    options: &[S],
+    selected: usize,
+) {
     let width = options
         .iter()
         .map(|o| o.as_ref().chars().count())
@@ -832,6 +862,13 @@ fn draw_choice<S: AsRef<str>>(frame: &mut Frame, title: &str, options: &[S], sel
     let mut state = ListState::default().with_selected(Some(selected));
     frame.render_widget(Clear, area);
     frame.render_stateful_widget(list, area, &mut state);
+    register_rows(
+        app,
+        inner(area),
+        options.len(),
+        Some(selected),
+        ClickAction::MenuRow,
+    );
 }
 
 /// Onglet « Sauvegardes » : l'ombre de la branche actuelle.
@@ -861,7 +898,7 @@ fn draw_saves(frame: &mut Frame, area: Rect, app: &App, block: Block) {
             ]))
         })
         .collect();
-    render_list(frame, area, block, items, app.saves_selected);
+    render_list(frame, app, area, block, items, app.saves_selected);
 }
 
 /// Onglet « Corbeille » : les ombres des branches supprimées.
@@ -897,10 +934,24 @@ fn draw_trash(frame: &mut Frame, area: Rect, app: &App, block: Block) {
             ]))
         })
         .collect();
-    render_list(frame, area, block, items, app.trash_selected);
+    render_list(frame, app, area, block, items, app.trash_selected);
 }
 
-fn render_list(frame: &mut Frame, area: Rect, block: Block, items: Vec<ListItem>, selected: usize) {
+fn render_list(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    block: Block,
+    items: Vec<ListItem>,
+    selected: usize,
+) {
+    register_rows(
+        app,
+        inner(area),
+        items.len(),
+        Some(selected),
+        ClickAction::ListRow,
+    );
     let list = List::new(items)
         .block(block)
         .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
@@ -942,6 +993,13 @@ fn draw_git_history(frame: &mut Frame, area: Rect, app: &App, block: Block) {
         .highlight_symbol("▶ ");
     let mut state = ListState::default().with_selected(Some(app.git_selected));
     frame.render_stateful_widget(list, area, &mut state);
+    register_rows(
+        app,
+        inner(area),
+        app.git_history.len(),
+        Some(app.git_selected),
+        ClickAction::ListRow,
+    );
 }
 
 /// Nombre maximum de commits listés dans l'aperçu d'un envoi.
@@ -1209,6 +1267,13 @@ fn draw_branch_menu(
     let mut state = ListState::default().with_selected(Some(selected));
     frame.render_widget(Clear, area);
     frame.render_stateful_widget(list, area, &mut state);
+    register_rows(
+        app,
+        inner(area),
+        items.len(),
+        Some(selected),
+        ClickAction::MenuRow,
+    );
 }
 
 fn draw_delete_popup(frame: &mut Frame, branch: &str) {
@@ -1243,6 +1308,8 @@ fn draw_delete_popup(frame: &mut Frame, branch: &str) {
 fn draw_timeline(frame: &mut Frame, area: Rect, app: &App) {
     // Les onglets dans le titre : l'actif est en couleur inversée.
     let mut title = Vec::new();
+    // Le titre commence juste après le coin du cadre : chaque onglet y est cliquable.
+    let mut x = area.x + 1;
     for tab in TimelineTab::ALL {
         let label = match tab {
             TimelineTab::Actions => format!(" Chronologie ({} actions) ", app.timeline.len()),
@@ -1250,6 +1317,18 @@ fn draw_timeline(frame: &mut Frame, area: Rect, app: &App) {
             TimelineTab::Saves => " Sauvegardes auto ".to_string(),
             TimelineTab::Trash => " Corbeille ".to_string(),
         };
+        let width = Span::raw(label.as_str()).width() as u16;
+        click(
+            app,
+            Rect {
+                x,
+                y: area.y,
+                width,
+                height: 1,
+            },
+            ClickAction::Tab(tab),
+        );
+        x += width + 1;
         title.push(if tab == app.timeline_tab {
             label.bold().black().on_magenta()
         } else {
@@ -1305,6 +1384,13 @@ fn draw_timeline(frame: &mut Frame, area: Rect, app: &App) {
         .highlight_symbol("▶ ");
     let mut state = ListState::default().with_selected(Some(app.timeline_selected));
     frame.render_stateful_widget(list, area, &mut state);
+    register_rows(
+        app,
+        inner(area),
+        app.timeline.len(),
+        Some(app.timeline_selected),
+        ClickAction::ListRow,
+    );
 }
 
 /// « à l'instant », « il y a 5 min », « il y a 2 h », « il y a 3 j ».
@@ -1465,6 +1551,14 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App) {
             color,
             items,
             focused.then_some(selected),
+        );
+        // Chaque fichier est cliquable : un clic le choisit, un second l'indexe.
+        register_rows(
+            app,
+            inner(area),
+            app.files(panel).len(),
+            focused.then_some(selected),
+            |index| ClickAction::FileRow { panel, index },
         );
     }
 }
@@ -1764,6 +1858,105 @@ fn plural(count: usize) -> &'static str {
         "s"
     } else {
         ""
+    }
+}
+
+/// Enregistre une zone cliquable.
+fn click(app: &App, area: Rect, action: ClickAction) {
+    app.clickables.borrow_mut().push(Clickable { area, action });
+}
+
+/// L'intérieur d'un cadre, sans sa bordure.
+fn inner(area: Rect) -> Rect {
+    Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(2),
+    }
+}
+
+/// Rend cliquables les lignes visibles d'une liste dessinée dans `area` (l'intérieur
+/// du cadre). Même calcul de défilement que Ratatui : la ligne choisie reste visible.
+fn register_rows(
+    app: &App,
+    area: Rect,
+    count: usize,
+    selected: Option<usize>,
+    action: impl Fn(usize) -> ClickAction,
+) {
+    let visible = area.height as usize;
+    let offset = selected.map_or(0, |s| (s + 1).saturating_sub(visible));
+    for row in 0..visible.min(count.saturating_sub(offset)) {
+        let line = Rect {
+            y: area.y + row as u16,
+            height: 1,
+            ..area
+        };
+        click(app, line, action(offset + row));
+    }
+}
+
+/// La touche que représente un bouton affiché (« o », « Entrée », « ␣ »…).
+fn key_code(key: &str) -> Option<KeyCode> {
+    match key {
+        "␣" => Some(KeyCode::Char(' ')),
+        "⇥" => Some(KeyCode::Tab),
+        "Entrée" | "Entrée / clic droit" => Some(KeyCode::Enter),
+        "Échap" => Some(KeyCode::Esc),
+        k if k.chars().count() == 1 => k.chars().next().map(KeyCode::Char),
+        _ => None, // « ↑↓ », « ← → » : à faire avec les flèches ou la molette.
+    }
+}
+
+/// Parcourt l'écran dessiné et rend cliquable tout ce qui ressemble à une touche :
+/// texte noir sur fond gris (` o `, ` u `, ` Échap `…), avec le libellé qui suit.
+/// Ainsi, la barre de raccourcis et les boutons des fenêtres deviennent des boutons
+/// sans que chaque fenêtre ait à s'en occuper.
+fn register_key_buttons(buffer: &Buffer, app: &App) {
+    let area = buffer.area;
+    let is_key = |x: u16, y: u16| {
+        let cell = &buffer[(x, y)];
+        cell.bg == Color::Gray && cell.fg == Color::Black
+    };
+    for y in area.top()..area.bottom() {
+        let mut x = area.left();
+        while x < area.right() {
+            if !is_key(x, y) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            let mut key = String::new();
+            while x < area.right() && is_key(x, y) {
+                key.push_str(buffer[(x, y)].symbol());
+                x += 1;
+            }
+            // Le libellé qui suit, jusqu'à deux espaces consécutives.
+            let mut end = x;
+            let mut spaces = 0;
+            while end < area.right() && !is_key(end, y) {
+                if buffer[(end, y)].symbol() == " " {
+                    spaces += 1;
+                    if spaces == 2 {
+                        break;
+                    }
+                } else {
+                    spaces = 0;
+                }
+                end += 1;
+            }
+            if let Some(code) = key_code(key.trim()) {
+                let button = Rect {
+                    x: start,
+                    y,
+                    width: end - start,
+                    height: 1,
+                };
+                click(app, button, ClickAction::Key(code));
+            }
+            x = end.max(x);
+        }
     }
 }
 
@@ -2473,6 +2666,83 @@ mod tests {
         assert!(
             dir.join("main.txt").exists(),
             "f1 part maintenant du dernier main"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Clique (bouton gauche) sur un texte affiché à l'écran. On cherche depuis le
+    /// bas : la barre de boutons passe avant un même mot écrit dans l'en-tête.
+    fn click_text(app: &mut App, text: &str) {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let (width, height) = (110, 24);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| super::draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        for y in (0..height).rev() {
+            let cells: Vec<String> = (0..width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect();
+            let line: String = cells.concat();
+            let Some(byte) = line.find(text) else {
+                continue;
+            };
+            // L'octet trouvé → la colonne : on compte les cases jusqu'à lui.
+            let mut length = 0;
+            let column = cells
+                .iter()
+                .position(|cell| {
+                    let reached = length >= byte;
+                    length += cell.len();
+                    reached
+                })
+                .unwrap() as u16;
+            app.on_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            });
+            return;
+        }
+        panic!("« {text} » introuvable à l'écran");
+    }
+
+    #[test]
+    fn le_hud_se_pilote_a_la_souris() {
+        use crate::app::{Mode, Panel, TimelineTab, View};
+        let dir = demo_repo(); // a.txt modifié, notes.txt non suivi
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+
+        // Un clic choisit le fichier, un second l'indexe.
+        click_text(&mut app, "notes.txt");
+        assert_eq!(app.focus, Panel::Untracked);
+        click_text(&mut app, "notes.txt");
+        assert_eq!(app.last_action(), Some("Indexer notes.txt"));
+
+        // Le bouton « annuler » de la barre, puis le bouton « oui » de la fenêtre.
+        click_text(&mut app, "annuler");
+        assert!(matches!(app.mode, Mode::ConfirmUndo { .. }));
+        click_text(&mut app, "oui");
+        assert_eq!(
+            app.last_action(),
+            Some("Annuler : Indexer notes.txt"),
+            "l'annulation est faite à la souris"
+        );
+
+        // Le bouton « chronologie », puis l'onglet « Historique Git ».
+        click_text(&mut app, "chronologie");
+        assert_eq!(app.view, View::Timeline);
+        click_text(&mut app, "Historique Git");
+        assert_eq!(app.timeline_tab, TimelineTab::Git);
+
+        // Le bouton « arbre », le menu de main, puis une entrée du menu.
+        click_text(&mut app, "arbre");
+        assert_eq!(app.view, View::Tree);
+        press(&mut app, KeyCode::Enter);
+        click_text(&mut app, "Créer une branche depuis main");
+        assert!(
+            matches!(app.mode, Mode::Input { .. }),
+            "la saisie du nom s'ouvre"
         );
         std::fs::remove_dir_all(dir).ok();
     }

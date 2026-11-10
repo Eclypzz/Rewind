@@ -156,8 +156,9 @@ Scénarios couverts par des tests automatisés :
   du projet en vrai graphique (bulles, liens courbes)
 - **Idée à placer (après la V2)** : notes liées aux fichiers et documentation vivante
   (détail ci-dessous)
-- **Petite étape à placer** : HUD entièrement cliquable à la souris (fichiers, boutons
-  de la barre du bas, onglets, menus et fenêtres)
+- **HUD cliquable** ✅ (première version, novembre 2026) : tout raccourci affiché est un
+  bouton (détecté à l'écran : touche sur fond gris), fichiers, lignes des listes, onglets,
+  menus et choix cliquables ; molette partout. À affiner selon l'usage réel.
 
 ### V2 — Voyager dans le temps et comprendre
 

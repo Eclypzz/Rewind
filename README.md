@@ -80,7 +80,10 @@ Sans installer, depuis le dossier de rewind : `cargo run -p rewind -- <dossier>`
 
 ## Utilisation
 
-rewind s'utilise au clavier ; la souris marche aussi dans l'arbre (clic, clic droit, molette).
+rewind s'utilise au clavier **ou à la souris** : chaque raccourci affiché est un bouton,
+les fichiers, lignes, onglets, menus et boutons des fenêtres se cliquent (un premier clic
+choisit, un second agit), la molette fait défiler, et le clic droit ouvre le menu d'une
+branche dans l'arbre.
 
 | Touche | Action |
 |---|---|
@@ -216,7 +219,8 @@ Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/dem
 - **V2** ✅ Voyager dans le temps : recherche du commit qui a cassé quelque chose, merge
   avec aperçu, résolution des conflits, versions d'un fichier, cycle de vie des branches,
   assemblage de versions, rebase annulable
-- **À venir** : notes liées aux fichiers et documentation vivante, HUD entièrement cliquable
+- **HUD cliquable** ✅ (première version)
+- **À venir** : notes liées aux fichiers et documentation vivante
 - **V3** IA : messages de commit, explications, aide aux conflits
 - **V4** Interface graphique, sur le même `core`
 

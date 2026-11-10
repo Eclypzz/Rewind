@@ -1,7 +1,7 @@
 //! État de l'application et réaction aux touches et à la souris.
 //! Ce fichier ne dessine rien : c'est le rôle de `ui.rs`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
@@ -19,6 +19,33 @@ const PICK_GOOD_LIMIT: usize = 100;
 
 /// Nombre maximum de versions affichées dans l'historique d'un fichier.
 const FILE_VERSIONS_LIMIT: usize = 200;
+
+/// Ce que fait un clic sur une zone de l'écran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickAction {
+    /// Un bouton : comme appuyer sur cette touche.
+    Key(KeyCode),
+    /// Un fichier dans un panneau.
+    FileRow { panel: Panel, index: usize },
+    /// Une ligne de la liste principale de la vue (chronologie, versions, conflits).
+    ListRow(usize),
+    /// Une entrée du menu ou de la liste de choix ouverte.
+    MenuRow(usize),
+    /// Un onglet de la chronologie.
+    Tab(TimelineTab),
+}
+
+/// Une zone cliquable, enregistrée à chaque dessin de l'écran.
+#[derive(Debug, Clone, Copy)]
+pub struct Clickable {
+    pub area: Rect,
+    pub action: ClickAction,
+}
+
+/// Vrai si le point (colonne, ligne) est dans la zone.
+fn contains(area: Rect, column: u16, row: u16) -> bool {
+    column >= area.x && column < area.x + area.width && row >= area.y && row < area.y + area.height
+}
 
 /// L'heure actuelle en secondes Unix.
 pub fn unix_now() -> u64 {
@@ -376,6 +403,9 @@ pub struct App {
     /// Zone où l'arbre a été dessiné, pour savoir sur quelle ligne on clique.
     /// `Cell` permet de la mettre à jour pendant le dessin, qui n'a qu'un accès en lecture.
     pub tree_area: Cell<Rect>,
+    /// Les zones cliquables du dernier dessin (refaites à chaque fois).
+    /// `RefCell` : on les remplit pendant le dessin, qui n'a qu'un accès en lecture.
+    pub clickables: RefCell<Vec<Clickable>>,
     /// Opération réseau à lancer au prochain tour de boucle.
     pub pending: Option<NetworkOp>,
     pub should_quit: bool,
@@ -418,6 +448,7 @@ impl App {
             last_autosave: None,
             tree_selected: 0,
             tree_area: Cell::new(Rect::default()),
+            clickables: RefCell::new(Vec::new()),
             pending: None,
             should_quit: false,
             open_other: false,
@@ -1112,7 +1143,35 @@ impl App {
 
     /// La souris : utilisée dans l'arbre (clic, clic droit, molette).
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
-        if self.view != View::Tree || !matches!(self.mode, Mode::Normal) {
+        // 1. Un clic gauche sur une zone cliquable enregistrée au dernier dessin.
+        //    On cherche de la fin vers le début : les fenêtres, dessinées en
+        //    dernier, passent devant ce qu'elles recouvrent.
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            let hit = self
+                .clickables
+                .borrow()
+                .iter()
+                .rev()
+                .find(|c| contains(c.area, mouse.column, mouse.row))
+                .map(|c| c.action);
+            if let Some(action) = hit {
+                self.on_click(action);
+                return;
+            }
+        }
+
+        // 2. La molette, hors de l'arbre : comme les flèches.
+        if self.view != View::Tree {
+            match mouse.kind {
+                MouseEventKind::ScrollDown => self.on_key(KeyEvent::from(KeyCode::Down)),
+                MouseEventKind::ScrollUp => self.on_key(KeyEvent::from(KeyCode::Up)),
+                _ => {}
+            }
+            return;
+        }
+
+        // 3. L'arbre : clic, clic droit (menu) et molette.
+        if !matches!(self.mode, Mode::Normal) {
             return;
         }
         match mouse.kind {
@@ -1129,6 +1188,78 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Ce que fait un clic sur une zone cliquable.
+    fn on_click(&mut self, action: ClickAction) {
+        match action {
+            // Un bouton : exactement comme appuyer sur la touche.
+            ClickAction::Key(code) => self.on_key(KeyEvent::from(code)),
+            // Un fichier : le premier clic le choisit, le second l'indexe ou le retire.
+            ClickAction::FileRow { panel, index } => {
+                if !matches!(self.mode, Mode::Normal) {
+                    return;
+                }
+                if self.focus == panel && self.selected[panel.index()] == index {
+                    self.toggle_selected();
+                } else {
+                    self.focus = panel;
+                    self.selected[panel.index()] = index;
+                }
+            }
+            // Une ligne de liste : le premier clic la choisit, le second l'ouvre.
+            ClickAction::ListRow(index) => {
+                if !matches!(self.mode, Mode::Normal) {
+                    return;
+                }
+                match self.view {
+                    View::Timeline => {
+                        let selected = match self.timeline_tab {
+                            TimelineTab::Actions => &mut self.timeline_selected,
+                            TimelineTab::Git => &mut self.git_selected,
+                            TimelineTab::Saves => &mut self.saves_selected,
+                            TimelineTab::Trash => &mut self.trash_selected,
+                        };
+                        if *selected == index {
+                            self.on_key(KeyEvent::from(KeyCode::Enter));
+                        } else {
+                            *selected = index;
+                        }
+                    }
+                    View::FileHistory => {
+                        self.version_selected = index;
+                        self.load_version_diff();
+                    }
+                    View::Conflicts => self.conflict_selected = index,
+                    _ => {}
+                }
+            }
+            // Une entrée de menu : on la choisit et on valide.
+            ClickAction::MenuRow(index) => {
+                match &mut self.mode {
+                    Mode::BranchMenu { selected, .. }
+                    | Mode::HistoryMenu { selected, .. }
+                    | Mode::SaveMenu { selected, .. }
+                    | Mode::PickFile { selected, .. }
+                    | Mode::TrashMenu { selected, .. }
+                    | Mode::AssemblePick { selected, .. }
+                    | Mode::PickGood { selected, .. } => *selected = index,
+                    _ => return,
+                }
+                self.on_key(KeyEvent::from(KeyCode::Enter));
+            }
+            // Un onglet de la chronologie.
+            ClickAction::Tab(tab) => {
+                if !matches!(self.mode, Mode::Normal) {
+                    return;
+                }
+                self.timeline_tab = tab;
+                self.git_selected = 0;
+                self.saves_selected = 0;
+                self.trash_selected = 0;
+                self.refresh();
+            }
         }
     }
 

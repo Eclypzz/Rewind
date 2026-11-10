@@ -107,6 +107,24 @@ impl Repo {
         Ok(parse_diff(&output))
     }
 
+    /// Les différences entre deux versions quelconques du fichier (de `from` à `to`),
+    /// même s'il a été renommé entre les deux.
+    pub fn file_diff_between(
+        &self,
+        from: &FileVersion,
+        to: &FileVersion,
+    ) -> Result<Vec<DiffLine>, GitError> {
+        // `git diff A:chemin B:chemin` compare directement deux contenus.
+        let output = self.run(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            &format!("{}:{}", from.commit, from.path),
+            &format!("{}:{}", to.commit, to.path),
+        ])?;
+        Ok(parse_diff(&output))
+    }
+
     /// Remet le fichier `current_path` comme à cette version. Seul ce fichier
     /// change ; l'index et les autres fichiers ne bougent pas. Annulable.
     pub fn restore_file_version(

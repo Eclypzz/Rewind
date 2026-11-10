@@ -347,6 +347,9 @@ fn draw_file_history(frame: &mut Frame, area: Rect, app: &App) {
         }
         bar.push(if i == selected {
             "◉".yellow().bold()
+        } else if Some(i) == app.compare_base {
+            // La version de référence d'une comparaison.
+            "◆".cyan().bold()
         } else {
             "●".dark_gray()
         });
@@ -400,9 +403,14 @@ fn draw_file_history(frame: &mut Frame, area: Rect, app: &App) {
             DiffLineKind::Context => Line::from(format!("  {}", line.text).dark_gray()),
         })
         .collect();
-    let title = match app.file_versions.get(selected) {
-        Some(v) => format!(" Ce que la version {} a changé ", v.number),
-        None => " Changements ".to_string(),
+    let base = app
+        .compare_base
+        .and_then(|b| app.file_versions.get(b))
+        .filter(|b| Some(b.number) != app.file_versions.get(selected).map(|v| v.number));
+    let title = match (base, app.file_versions.get(selected)) {
+        (Some(b), Some(v)) => format!(" De la version {} à la version {} ", b.number, v.number),
+        (None, Some(v)) => format!(" Ce que la version {} a changé ", v.number),
+        _ => " Changements ".to_string(),
     };
     frame.render_widget(
         Paragraph::new(lines)
@@ -1575,6 +1583,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         View::FileHistory => &[
             ("← →", "voyager dans le temps"),
             ("Entrée", "revenir à cette version"),
+            ("c", "comparer avec…"),
             ("Échap", "retour"),
             ("q", "quitter"),
         ],
@@ -2284,6 +2293,36 @@ mod tests {
             .repo
             .run(&["rev-parse", "-q", "--verify", "refs/heads/f1"])
             .is_ok());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn comparer_deux_versions_d_un_fichier() {
+        let dir = demo_repo();
+        for (content, message) in [("v2", "Deuxième version"), ("v3", "Troisième version")] {
+            std::fs::write(dir.join("a.txt"), content).unwrap();
+            git(&dir, &["commit", "-q", "-am", message]);
+        }
+        std::fs::write(dir.join("a.txt"), "v4 en cours").unwrap();
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+        press(&mut app, KeyCode::Char('v'));
+
+        // Version 1 comme référence, puis retour à la version 3.
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+        let screen = render(&app, 100, 24);
+        println!("--- Comparaison ---\n{screen}");
+        assert!(screen.contains("◆──●──◉"), "la référence est marquée ◆");
+        assert!(screen.contains("De la version 1 à la version 3"));
+        assert!(screen.contains("- v1"));
+        assert!(screen.contains("+ v3"));
+
+        // c de nouveau : retour à « ce que la version a changé ».
+        press(&mut app, KeyCode::Char('c'));
+        assert!(render(&app, 100, 24).contains("Ce que la version 3 a changé"));
         std::fs::remove_dir_all(dir).ok();
     }
 

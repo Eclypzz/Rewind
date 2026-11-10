@@ -115,6 +115,28 @@ fn revenir_a_une_version_sans_toucher_au_reste() {
 }
 
 #[test]
+fn comparer_deux_versions_quelconques() {
+    let dir = repo_with_file_history("comparerversions");
+    let repo = Repo::discover(&dir).unwrap();
+    let versions = repo.file_history("caddie.js", 50).unwrap();
+
+    // De la version 1 (panier.js) à la version 4 (caddie.js, renommé) : tout le chemin.
+    let diff = repo.file_diff_between(&versions[0], &versions[3]).unwrap();
+    let lines = |kind: DiffLineKind| -> Vec<String> {
+        diff.iter()
+            .filter(|l| l.kind == kind)
+            .map(|l| l.text.clone())
+            .collect()
+    };
+    assert_eq!(lines(DiffLineKind::Removed), ["total = prix"]);
+    assert_eq!(
+        lines(DiffLineKind::Added),
+        ["// Panier", "total = prix * quantite"]
+    );
+    cleanup(dir);
+}
+
+#[test]
 fn un_fichier_jamais_commite_n_a_pas_d_historique() {
     let dir = repo_with_commit("sanshistorique");
     write(&dir, "nouveau.txt", "x");

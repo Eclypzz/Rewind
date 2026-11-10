@@ -367,6 +367,9 @@ pub struct App {
     pub file_versions: Vec<FileVersion>,
     pub version_selected: usize,
     pub version_diff: Vec<DiffLine>,
+    /// Version de référence pour comparer deux versions (touche c), sinon None :
+    /// on montre alors ce que la version choisie a changé par rapport à la précédente.
+    pub compare_base: Option<usize>,
     last_autosave: Option<Instant>,
     /// Ligne sélectionnée dans l'arbre.
     pub tree_selected: usize,
@@ -411,6 +414,7 @@ impl App {
             file_versions: Vec::new(),
             version_selected: 0,
             version_diff: Vec::new(),
+            compare_base: None,
             last_autosave: None,
             tree_selected: 0,
             tree_area: Cell::new(Rect::default()),
@@ -920,6 +924,7 @@ impl App {
             Ok(versions) => {
                 // On se place sur la version la plus récente.
                 self.version_selected = versions.len() - 1;
+                self.compare_base = None;
                 self.file_versions = versions;
                 self.history_path = Some(path);
                 self.view = View::FileHistory;
@@ -930,11 +935,18 @@ impl App {
     }
 
     fn load_version_diff(&mut self) {
-        self.version_diff = self
-            .file_versions
-            .get(self.version_selected)
-            .and_then(|v| self.repo.file_diff(v).ok())
-            .unwrap_or_default();
+        let selected = self.file_versions.get(self.version_selected);
+        let base = self.compare_base.and_then(|b| self.file_versions.get(b));
+        self.version_diff = match (base, selected) {
+            // Comparaison entre deux versions choisies.
+            (Some(base), Some(selected)) if base != selected => {
+                self.repo.file_diff_between(base, selected).ok()
+            }
+            // Sinon : ce que la version a changé par rapport à la précédente.
+            (_, Some(selected)) => self.repo.file_diff(selected).ok(),
+            _ => None,
+        }
+        .unwrap_or_default();
     }
 
     /// Historique d'un fichier : ← → (ou ↑ ↓) pour voyager, Entrée pour revenir à
@@ -957,6 +969,14 @@ impl App {
                 ) {
                     self.mode = Mode::ConfirmFileRestore { path, version };
                 }
+            }
+            KeyCode::Char('c') => {
+                // Fixe (ou retire) la version de référence pour comparer.
+                self.compare_base = match self.compare_base {
+                    Some(_) => None,
+                    None => Some(self.version_selected),
+                };
+                self.load_version_diff();
             }
             KeyCode::Esc | KeyCode::Char('v') => self.view = View::Files,
             KeyCode::Char('q') => self.should_quit = true,

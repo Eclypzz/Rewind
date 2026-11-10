@@ -179,8 +179,14 @@ Scénarios couverts par des tests automatisés :
   réglés automatiquement (`-X ignore-space-change`) ; fusion annulable ; « Fusionner dans
   la branche actuelle… » dans le menu des autres branches. Une fusion qui laisserait de
   vrais conflits est refusée (rien n'est touché).
-- ⏳ Reste pour le merge : résoudre les conflits dans rewind (avec explication), et
-  utiliser la fusion pour un pull quand les deux côtés ont avancé.
+- ✅ **Résolution des conflits** : la fusion peut être lancée malgré des conflits ; vue de
+  résolution avec, pour chaque conflit, « ta version » et « leur version » ; par fichier :
+  garder ma version, garder la leur, ou « corrigé moi-même » (refusé s'il reste des
+  marqueurs) ; terminer, ou abandonner (retour exact à l'état d'avant) ; une fusion
+  terminée s'annule d'un coup avec u. La vue s'ouvre aussi pour une fusion lancée hors
+  de rewind, et reprend après une fermeture.
+- ✅ **Pull quand les deux côtés ont avancé** : il fusionne le distant (et ouvre la
+  résolution s'il y a des conflits).
 - ⏳ Les autres chantiers de la V2.
 
 ### V3 — IA

@@ -87,7 +87,7 @@ fn recuperer_les_commits_d_un_collegue_est_annulable() {
 }
 
 #[test]
-fn recuperer_refuse_si_les_deux_cotes_ont_avance() {
+fn recuperer_fusionne_quand_les_deux_cotes_ont_avance() {
     let remote = remote_with_commit("diverge");
     let alice = clone_of(&remote, "diverge-alice");
     let bob = clone_of(&remote, "diverge-bob");
@@ -95,22 +95,46 @@ fn recuperer_refuse_si_les_deux_cotes_ont_avance() {
     git(&bob, &["push", "-q"]);
     commit_file(&alice, "alice.txt", "d'alice", "Travail d'Alice");
     let before = head(&alice);
-
     let repo = Repo::discover(&alice).unwrap();
-    let error = repo.pull().unwrap_err().to_string();
-    assert!(
-        error.contains("divergé"),
-        "message clair attendu, reçu : {error}"
-    );
-    assert_eq!(head(&alice), before);
-    assert!(repo.journal().unwrap().is_empty());
 
-    // Et l'envoi est refusé aussi, avec une explication.
+    // Tant qu'Alice n'a pas récupéré le travail de Bob, l'envoi est refusé.
+    repo.fetch().unwrap();
     let error = repo.push().unwrap_err().to_string();
     assert!(
         error.contains("récupère"),
         "message clair attendu, reçu : {error}"
     );
+
+    // Le pull fusionne les deux travaux (fichiers différents : sans conflit).
+    repo.pull().unwrap();
+    assert_eq!(read(&alice, "bob.txt"), "de bob");
+    assert_eq!(read(&alice, "alice.txt"), "d'alice");
+    let parents = git(&alice, &["rev-list", "--parents", "-n1", "HEAD"]);
+    assert_eq!(parents.split_whitespace().count(), 3, "un commit de fusion");
+
+    // L'envoi passe maintenant, et le pull reste annulable.
+    repo.push().unwrap();
+    repo.undo_last().unwrap();
+    assert_eq!(head(&alice), before);
+    for dir in [remote, alice, bob] {
+        cleanup(dir);
+    }
+}
+
+#[test]
+fn recuperer_avec_conflit_ouvre_la_resolution() {
+    let remote = remote_with_commit("pullconflit");
+    let alice = clone_of(&remote, "pullconflit-alice");
+    let bob = clone_of(&remote, "pullconflit-bob");
+    commit_file(&bob, "a.txt", "version de bob", "a.txt par Bob");
+    git(&bob, &["push", "-q"]);
+    commit_file(&alice, "a.txt", "version d'alice", "a.txt par Alice");
+    let repo = Repo::discover(&alice).unwrap();
+
+    repo.pull().unwrap();
+    let state = repo.merge_state().unwrap().expect("une fusion à résoudre");
+    assert_eq!(state.source, "origin/main");
+    assert_eq!(state.conflicts[0].path, "a.txt");
     for dir in [remote, alice, bob] {
         cleanup(dir);
     }

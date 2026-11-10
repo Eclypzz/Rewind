@@ -7,6 +7,7 @@
 mod actions;
 mod bisect;
 mod branches;
+mod conflicts;
 mod git;
 mod journal;
 mod merge;
@@ -21,6 +22,7 @@ mod status;
 // `pub use` rend ces types accessibles directement via `rewind_core::Repo`, etc.
 pub use bisect::{BisectCulprit, BisectSession, BisectStep};
 pub use branches::{Branch, BranchNode, Version};
+pub use conflicts::{ConflictFile, ConflictHunk, MergeState, Side};
 pub use git::{GitError, Repo};
 pub use journal::JournalEntry;
 pub use merge::{MergeKind, MergePreview};

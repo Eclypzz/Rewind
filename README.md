@@ -33,7 +33,8 @@ rewind part d'une règle simple :
 | **Tout est annulable** | `u` annule la dernière action ; l'appuyer de nouveau la rétablit |
 | **Chronologie** | Toutes les actions passées ; revenir juste avant n'importe laquelle, avec un aperçu |
 | **Récupération** | L'historique Git (reflog) traduit en français : un commit effacé par une commande tapée ailleurs est signalé « perdu » et récupérable |
-| **Fusionner avec aperçu** | Avant de fusionner une branche : commits apportés, fichiers modifiés et conflits, calculés sans rien toucher. Les faux conflits d'espaces sont réglés seuls ; une fusion qui laisserait de vrais conflits n'est pas lancée. Annulable |
+| **Fusionner avec aperçu** | Avant de fusionner une branche : commits apportés, fichiers modifiés et conflits, calculés sans rien toucher. Les faux conflits d'espaces sont réglés seuls. Annulable |
+| **Résoudre les conflits** | Pour chaque conflit, ta version et la leur côte à côte ; par fichier : garder la tienne, la leur, ou ta propre correction. Abandonner remet tout comme avant ; une fusion terminée s'annule d'un coup. Le pull fusionne aussi quand les deux côtés ont avancé |
 | **Trouver le commit fautif** | « Ça marche ? oui / non » : rewind cherche par dichotomie le commit qui a cassé quelque chose (100 commits ≈ 7 essais), ou le trouve seul en lançant une commande de test comme `cargo test` |
 | **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée reste 7 jours en corbeille |
 | **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune |
@@ -89,6 +90,7 @@ rewind s'utilise au clavier ; la souris marche aussi dans l'arbre (clic, clic dr
 | `b` | Arbre des branches ; `Entrée` ou clic droit ouvre le menu d'une branche (dont « Trouver le commit qui a cassé… » pour la branche actuelle) |
 | `o` / `n` / `a` | Pendant la recherche du commit fautif : ça marche / c'est cassé / mode automatique (`Échap` abandonne) |
 | `f` / `p` / `P` | Actualiser le distant / récupérer (pull) / envoyer (push) |
+| `m` / `l` / `e` / `t` | Pendant une fusion avec conflits : garder ma version / la leur / ma correction ; terminer (`Échap` abandonne) |
 | `o` | Ouvrir un autre dépôt (récents, bac à sable, ou un chemin) |
 | `q` | Quitter |
 
@@ -208,8 +210,8 @@ Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/dem
 - **V1.5** ✅ Mémoire locale : sauvegardes automatiques du travail jamais commité
   (à venir : protection quand rewind est fermé, stockage hors du dépôt)
 - **V2** (en cours) Voyager dans le temps : ✅ recherche du commit qui a cassé quelque
-  chose, ✅ merge avec aperçu ; à venir : résolution des conflits, historique d'un
-  fichier, assemblage de versions
+  chose, ✅ merge avec aperçu, ✅ résolution des conflits ; à venir : historique d'un
+  fichier, cycle de vie des branches, assemblage de versions
 - **V3** IA : messages de commit, explications, aide aux conflits
 - **V4** Interface graphique, sur le même `core`
 

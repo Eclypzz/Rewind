@@ -2,8 +2,9 @@
 //!
 //! - **fetch** met à jour ce que rewind sait du distant, sans toucher à tes branches.
 //! - **pull** avance ta branche jusqu'au distant. Il passe par `perform` : annulable.
-//!   Si les deux côtés ont avancé, il faudrait fusionner : c'est prévu en V2,
-//!   donc la V1 refuse et explique.
+//!   Si les deux côtés ont avancé, il fusionne le distant dans la branche (voir
+//!   `merge.rs`) ; s'il y a des conflits, la fusion reste en cours pour les
+//!   résoudre (voir `conflicts.rs`).
 //! - **push** envoie tes commits. Il ne peut pas être annulé (d'autres personnes
 //!   ont peut-être déjà récupéré ces commits) : il n'entre pas dans le journal,
 //!   et l'interface montre un aperçu avant de confirmer.
@@ -56,10 +57,9 @@ impl Repo {
             return Ok(format!("{branch} est déjà à jour"));
         }
         if ahead > 0 {
-            return Err(GitError::Refused(format!(
-                "{branch} et {upstream} ont divergé ({ahead} commit(s) ici, {behind} là-bas) : \
-                 il faut les fusionner, ce qui arrive en V2."
-            )));
+            // Les deux côtés ont avancé : on fusionne le distant dans la branche.
+            // S'il y a des conflits, la fusion reste en cours pour les résoudre.
+            return self.merge_with_conflicts(&upstream);
         }
 
         self.perform(

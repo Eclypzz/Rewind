@@ -33,6 +33,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         (View::Timeline, _) => draw_timeline(frame, body, app),
         (View::Tree, _) => draw_tree(frame, body, app),
         (View::Bisect, _) => draw_bisect(frame, body, app),
+        (View::Conflicts, _) => draw_conflicts(frame, body, app),
         (View::Files, Some(status)) if status.is_clean() => draw_clean(frame, body),
         (View::Files, Some(_)) => draw_files(frame, body, app),
         (View::Files, None) => frame.render_widget(
@@ -114,6 +115,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             *selected,
         ),
         Mode::ConfirmMerge { preview } => draw_merge_popup(frame, preview),
+        Mode::ConfirmAbortMerge => draw_abort_merge_popup(frame),
         Mode::PickGood { versions, selected } => {
             let now = unix_now();
             let labels: Vec<String> = versions
@@ -135,6 +137,130 @@ pub fn draw(frame: &mut Frame, app: &App) {
             )
         }
     }
+}
+
+/// Vue de résolution des conflits : les fichiers à gauche, l'explication à droite.
+fn draw_conflicts(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(merge) = &app.merge else {
+        frame.render_widget(Paragraph::new("Aucune fusion en cours."), area);
+        return;
+    };
+    let [files_area, detail_area] = if area.width < NARROW_WIDTH {
+        Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)]).areas(area)
+    } else {
+        Layout::horizontal([Constraint::Percentage(35), Constraint::Percentage(65)]).areas(area)
+    };
+
+    // À gauche : les fichiers en conflit, puis ceux déjà résolus.
+    let left = merge.conflicts.len();
+    // Titre court : la colonne est étroite. Le détail de la fusion est à droite.
+    let title = format!(" {left} conflit{} à résoudre ", plural(left));
+    let mut items: Vec<ListItem> = merge
+        .conflicts
+        .iter()
+        .map(|c| ListItem::new(Line::from(vec!["⚠ ".red(), Span::raw(c.path.clone())])))
+        .collect();
+    items.extend(
+        merge
+            .resolved
+            .iter()
+            .map(|path| ListItem::new(Line::from(vec!["✓ ".green(), path.clone().dark_gray()]))),
+    );
+    let block = Block::bordered()
+        .title(title.bold())
+        .border_type(BorderType::Thick)
+        .border_style(Style::new().fg(Color::Red));
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶ ");
+    let selected = (left > 0).then_some(app.conflict_selected);
+    let mut state = ListState::default().with_selected(selected);
+    frame.render_stateful_widget(list, files_area, &mut state);
+
+    // À droite : les deux versions de chaque conflit du fichier choisi.
+    let key = |k: &str| format!(" {k} ").black().on_gray();
+    let (title, text) = match merge.conflicts.get(app.conflict_selected) {
+        None => (
+            " Tout est résolu ".to_string(),
+            vec![
+                Line::from("✓ Tous les conflits sont résolus.".green().bold()),
+                Line::default(),
+                Line::from(vec![key("t"), " terminer la fusion".into()]),
+            ],
+        ),
+        Some(file) => {
+            let mut lines = vec![
+                Line::from(format!("Fusion de {} dans {}", merge.source, merge.target).dark_gray()),
+                Line::default(),
+            ];
+            if file.hunks.is_empty() {
+                lines.push(Line::from(
+                    "Ce fichier a été supprimé d'un côté et modifié de l'autre.",
+                ));
+            }
+            for (i, hunk) in file.hunks.iter().enumerate() {
+                lines.push(Line::from(format!("Conflit {} :", i + 1).bold()));
+                lines.push(Line::from(
+                    format!("  Ta version ({}) :", merge.target).green(),
+                ));
+                for line in &hunk.ours {
+                    lines.push(Line::from(vec!["  │ ".green(), Span::raw(line.clone())]));
+                }
+                lines.push(Line::from(
+                    format!("  Leur version ({}) :", merge.source).magenta(),
+                ));
+                for line in &hunk.theirs {
+                    lines.push(Line::from(vec!["  │ ".magenta(), Span::raw(line.clone())]));
+                }
+                lines.push(Line::default());
+            }
+            lines.extend([
+                Line::from(vec![
+                    key("m"),
+                    " garder ma version   ".into(),
+                    key("l"),
+                    " garder la leur".into(),
+                ]),
+                Line::from(vec![
+                    key("e"),
+                    " je l'ai corrigé moi-même dans mon éditeur".into(),
+                ]),
+            ]);
+            let count = file.hunks.len();
+            (
+                format!(" {} : {count} conflit{} ", file.path, plural(count)),
+                lines,
+            )
+        }
+    };
+    let block = Block::bordered()
+        .title(title.bold())
+        .border_style(Style::new().fg(Color::Red));
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        detail_area,
+    );
+}
+
+fn draw_abort_merge_popup(frame: &mut Frame) {
+    let area = popup_area(frame.area(), 64, 7);
+    let block = Block::bordered()
+        .title(" Abandonner la fusion ? ".bold())
+        .border_style(Style::new().fg(Color::Yellow));
+    let text = vec![
+        Line::from("Tout revient exactement comme avant de lancer la fusion,"),
+        Line::from("y compris les conflits déjà résolus."),
+        Line::default(),
+        Line::from(vec![
+            " o ".black().on_gray(),
+            " abandonner   ".into(),
+            " n ".black().on_gray(),
+            " continuer à résoudre".into(),
+        ]),
+    ];
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(text).block(block), area);
 }
 
 /// Nombre maximum de lignes par liste dans l'aperçu d'une fusion.
@@ -235,9 +361,14 @@ fn draw_merge_popup(frame: &mut Frame, preview: &MergePreview) {
             text.push(Line::from(format!("  ⚠ {path}").red()));
         }
         text.extend([
-            Line::from("rewind ne lance pas une fusion qui laisserait des conflits :".dark_gray()),
-            Line::from("rien n'a été touché.".dark_gray()),
-            Line::from(vec![" Échap ".black().on_gray(), " fermer".into()]),
+            Line::from("Tu pourras les résoudre un par un, ou abandonner : tout".dark_gray()),
+            Line::from("reviendra alors exactement comme avant.".dark_gray()),
+            Line::from(vec![
+                " o ".black().on_gray(),
+                " fusionner et résoudre les conflits   ".into(),
+                " n ".black().on_gray(),
+                " non".into(),
+            ]),
         ]);
     }
 
@@ -848,7 +979,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         Some(action) => Line::from(vec![
             Span::raw("Dernière action : "),
             action.to_string().italic(),
-            "   (u pour annuler)".dark_gray(),
+            // Pendant une fusion en cours, c'est Échap (abandonner) qui défait tout.
+            if app.merge.is_some() {
+                "   (Échap pour abandonner la fusion)".dark_gray()
+            } else {
+                "   (u pour annuler)".dark_gray()
+            },
         ]),
         None => Line::from("Aucune action pour l'instant.".dark_gray()),
     });
@@ -1088,6 +1224,14 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ],
             _ => &[("Entrée", "fermer"), ("q", "quitter")],
         },
+        View::Conflicts => &[
+            ("↑↓", "choisir"),
+            ("m", "ma version"),
+            ("l", "leur version"),
+            ("e", "corrigé moi-même"),
+            ("t", "terminer"),
+            ("Échap", "abandonner"),
+        ],
     };
     let mut hints = Vec::new();
     for (key, label) in shortcuts {
@@ -1712,7 +1856,7 @@ mod tests {
         assert_eq!(app.last_action(), Some("Fusionner f1 dans main"));
         assert!(dir.join("f1.txt").exists());
 
-        // f2 est en conflit : l'aperçu le dit, et rien n'est lancé.
+        // f2 est en conflit : l'aperçu le dit.
         app.tree_selected = row(&app, "f2");
         press(&mut app, KeyCode::Enter);
         for _ in 0..4 {
@@ -1723,11 +1867,35 @@ mod tests {
         println!("--- Aperçu avec conflit ---\n{screen}");
         assert!(screen.contains("1 conflit"));
         assert!(screen.contains("⚠ a.txt"));
-        assert!(
-            !screen.contains(" fusionner "),
-            "pas de bouton pour fusionner"
+        assert!(screen.contains("fusionner et résoudre les conflits"));
+
+        // o : la fusion démarre et la vue de résolution s'ouvre.
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.view, crate::app::View::Conflicts);
+        let screen = render(&app, 100, 26);
+        println!("--- Résolution des conflits ---\n{screen}");
+        assert!(screen.contains("1 conflit à résoudre"));
+        assert!(screen.contains("Fusion de f2 dans main"));
+        assert!(screen.contains("Ta version (main)"));
+        assert!(screen.contains("│ version de main"));
+        assert!(screen.contains("Leur version (f2)"));
+        assert!(screen.contains("│ version de f2"));
+
+        // l : garder leur version, puis t : terminer.
+        press(&mut app, KeyCode::Char('l'));
+        let screen = render(&app, 100, 26);
+        println!("--- Tout est résolu ---\n{screen}");
+        assert!(screen.contains("Tous les conflits sont résolus"));
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.view, crate::app::View::Files);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "version de f2"
         );
-        press(&mut app, KeyCode::Esc);
+
+        // u défait toute la fusion.
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('o'));
         assert_eq!(
             std::fs::read_to_string(dir.join("a.txt")).unwrap(),
             "version de main"

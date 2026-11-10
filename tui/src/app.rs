@@ -10,7 +10,8 @@ use ratatui::crossterm::event::{
 use ratatui::layout::Rect;
 use rewind_core::{
     BisectStep, BranchNode, FileEntry, GitError, GitHistoryEntry, JournalEntry, MergeKind,
-    MergePreview, PushPreview, Repo, RepoStatus, RestorePreview, ShadowSave, TrashEntry, Version,
+    MergePreview, MergeState, PushPreview, Repo, RepoStatus, RestorePreview, ShadowSave, Side,
+    TrashEntry, Version,
 };
 
 /// Nombre de versions proposées comme « dernière version qui marchait ».
@@ -69,6 +70,8 @@ pub enum View {
     Tree,
     /// La recherche du commit fautif.
     Bisect,
+    /// La résolution des conflits d'une fusion en cours.
+    Conflicts,
 }
 
 /// Les onglets de la chronologie.
@@ -203,6 +206,8 @@ pub enum Mode {
     TrashMenu { entry: TrashEntry, selected: usize },
     /// Confirmation avant une fusion, avec l'aperçu.
     ConfirmMerge { preview: MergePreview },
+    /// Confirmation avant d'abandonner une fusion en cours.
+    ConfirmAbortMerge,
     /// Choix de la dernière version qui marchait, avant la recherche du commit fautif.
     PickGood {
         versions: Vec<Version>,
@@ -284,6 +289,10 @@ pub struct App {
     pub last_save: Option<u64>,
     /// Recherche du commit fautif : l'étape en cours, ou le résultat.
     pub bisect: Option<BisectStep>,
+    /// Fusion en cours avec des conflits à résoudre.
+    pub merge: Option<MergeState>,
+    /// Fichier en conflit sélectionné.
+    pub conflict_selected: usize,
     last_autosave: Option<Instant>,
     /// Ligne sélectionnée dans l'arbre.
     pub tree_selected: usize,
@@ -322,6 +331,8 @@ impl App {
             shadows: Vec::new(),
             last_save: None,
             bisect: None,
+            merge: None,
+            conflict_selected: 0,
             last_autosave: None,
             tree_selected: 0,
             tree_area: Cell::new(Rect::default()),
@@ -371,6 +382,19 @@ impl App {
         if let Ok(mut journal) = self.repo.journal() {
             journal.reverse();
             self.timeline = journal;
+        }
+        // Une fusion avec des conflits est en cours (lancée par rewind, par un pull,
+        // ou même hors de rewind) : on affiche la vue de résolution.
+        self.merge = self.repo.merge_state().ok().flatten();
+        match (&self.merge, self.view) {
+            (Some(merge), _) => {
+                self.view = View::Conflicts;
+                self.conflict_selected = self
+                    .conflict_selected
+                    .min(merge.conflicts.len().saturating_sub(1));
+            }
+            (None, View::Conflicts) => self.view = View::Files,
+            (None, _) => {}
         }
         // L'arbre demande plusieurs appels à Git : on ne le relit que s'il est visible.
         if self.view == View::Tree {
@@ -495,7 +519,8 @@ impl App {
             | Mode::ConfirmPush { .. }
             | Mode::ConfirmReset { .. }
             | Mode::ConfirmShadow { .. }
-            | Mode::ConfirmMerge { .. }) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmMerge { .. }
+            | Mode::ConfirmAbortMerge) => self.on_key_confirm(key.code, mode),
         }
     }
 
@@ -693,6 +718,59 @@ impl App {
         self.refresh();
     }
 
+    /// Résolution des conflits : m (ma version), l (leur version), e (corrigé moi-même),
+    /// t (terminer), Échap (abandonner).
+    fn on_key_conflicts(&mut self, code: KeyCode) {
+        let selected = self
+            .merge
+            .as_ref()
+            .and_then(|m| m.conflicts.get(self.conflict_selected))
+            .map(|c| c.path.clone());
+        let count = self.merge.as_ref().map_or(0, |m| m.conflicts.len());
+
+        let result = match (code, &selected) {
+            (KeyCode::Down | KeyCode::Char('j'), _) if count > 0 => {
+                self.conflict_selected = (self.conflict_selected + 1) % count;
+                return;
+            }
+            (KeyCode::Up | KeyCode::Char('k'), _) if count > 0 => {
+                self.conflict_selected = (self.conflict_selected + count - 1) % count;
+                return;
+            }
+            (KeyCode::Char('m'), Some(path)) => self
+                .repo
+                .resolve_conflict(path, Side::Ours)
+                .map(|()| format!("✓ {path} : ta version est gardée")),
+            (KeyCode::Char('l'), Some(path)) => self
+                .repo
+                .resolve_conflict(path, Side::Theirs)
+                .map(|()| format!("✓ {path} : leur version est gardée")),
+            (KeyCode::Char('e'), Some(path)) => self
+                .repo
+                .mark_resolved(path)
+                .map(|()| format!("✓ {path} : ta correction est gardée")),
+            (KeyCode::Char('t'), _) => {
+                let result = self.repo.merge_continue();
+                self.after_action(result);
+                return;
+            }
+            (KeyCode::Esc, _) => {
+                self.mode = Mode::ConfirmAbortMerge;
+                return;
+            }
+            (KeyCode::Char('q'), _) => {
+                self.should_quit = true;
+                return;
+            }
+            _ => return,
+        };
+        self.flash = Some(match result {
+            Ok(message) => Flash::Success(message),
+            Err(error) => Flash::Error(error.to_string()),
+        });
+        self.refresh();
+    }
+
     /// Recherche du commit fautif : o / n pour répondre, a pour le mode automatique.
     fn on_key_bisect(&mut self, code: KeyCode) {
         match &self.bisect {
@@ -813,6 +891,11 @@ impl App {
             self.on_key_bisect(code);
             return;
         }
+        // Pareil pendant la résolution des conflits.
+        if self.view == View::Conflicts {
+            self.on_key_conflicts(code);
+            return;
+        }
         // Touches communes à toutes les vues.
         match code {
             KeyCode::Char('q') => {
@@ -870,6 +953,7 @@ impl App {
             View::Timeline => self.on_key_timeline(code),
             View::Tree => self.on_key_tree(code),
             View::Bisect => self.on_key_bisect(code),
+            View::Conflicts => self.on_key_conflicts(code),
         }
     }
 
@@ -896,7 +980,7 @@ impl App {
                     self.load_versions();
                 }
             }
-            View::Files | View::Bisect => {}
+            View::Files | View::Bisect | View::Conflicts => {}
         }
     }
 
@@ -1172,7 +1256,15 @@ impl App {
                     Mode::ConfirmDelete { branch } => self.repo.delete_branch(branch),
                     Mode::ConfirmReset { entry, .. } => self.repo.reset_to_commit(&entry.commit),
                     Mode::ConfirmShadow { save, .. } => self.repo.restore_shadow(save),
-                    Mode::ConfirmMerge { preview } => self.repo.merge(&preview.source),
+                    // Avec des conflits, la fusion reste en cours : la vue de
+                    // résolution s'ouvre au rafraîchissement.
+                    Mode::ConfirmMerge { preview } => {
+                        self.repo.merge_with_conflicts(&preview.source)
+                    }
+                    Mode::ConfirmAbortMerge => self
+                        .repo
+                        .merge_abort()
+                        .map(|()| "Fusion abandonnée : tout est revenu comme avant".to_string()),
                     _ => self.repo.undo_last(),
                 };
                 if result.is_ok() {

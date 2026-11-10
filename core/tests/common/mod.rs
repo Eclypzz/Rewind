@@ -51,6 +51,39 @@ pub fn new_repo(label: &str) -> PathBuf {
     dir
 }
 
+/// Crée un dépôt « distant » (comme GitHub, mais sur le disque) qui contient
+/// un premier commit, et renvoie son chemin.
+pub fn remote_with_commit(label: &str) -> PathBuf {
+    let remote = temp_dir(&format!("{label}-distant"));
+    git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+    let seed = repo_with_commit(&format!("{label}-graine"));
+    git(
+        &seed,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&seed, &["push", "-q", "-u", "origin", "main"]);
+    cleanup(seed);
+    remote
+}
+
+/// Clone le dépôt distant : chaque clone joue le rôle d'un développeur.
+pub fn clone_of(remote: &Path, label: &str) -> PathBuf {
+    let dir = temp_dir(label);
+    git(&dir, &["clone", "-q", remote.to_str().unwrap(), "."]);
+    git(&dir, &["config", "user.name", "Test"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    git(&dir, &["config", "commit.gpgsign", "false"]);
+    git(&dir, &["config", "core.autocrlf", "false"]);
+    dir
+}
+
+/// Ajoute un fichier et le commite.
+pub fn commit_file(dir: &Path, file: &str, content: &str, message: &str) {
+    write(dir, file, content);
+    git(dir, &["add", file]);
+    git(dir, &["commit", "-q", "-m", message]);
+}
+
 /// Crée un dépôt avec un premier commit contenant `a.txt` = "v1".
 pub fn repo_with_commit(label: &str) -> PathBuf {
     let dir = new_repo(label);

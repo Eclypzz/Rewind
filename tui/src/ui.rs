@@ -5,7 +5,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
-use rewind_core::{BranchNode, Change, FileEntry, RepoStatus, RestorePreview};
+use rewind_core::{BranchNode, Change, FileEntry, PushPreview, RepoStatus, RestorePreview};
 
 use crate::app::{App, Flash, InputKind, MenuItem, Mode, Panel, View};
 
@@ -16,7 +16,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(5),
         Constraint::Min(5),
-        Constraint::Length(2),
+        // Message du moment + raccourcis sur deux lignes si l'écran est étroit.
+        Constraint::Length(3),
     ])
     .areas(frame.area());
 
@@ -51,7 +52,66 @@ pub fn draw(frame: &mut Frame, app: &App) {
             preview,
         } => draw_rewind_popup(frame, &entry.description, *steps, preview),
         Mode::ConfirmDelete { branch } => draw_delete_popup(frame, branch),
+        Mode::ConfirmPush { preview } => draw_push_popup(frame, preview),
     }
+}
+
+/// Nombre maximum de commits listés dans l'aperçu d'un envoi.
+const PUSH_MAX_COMMITS: usize = 8;
+
+fn draw_push_popup(frame: &mut Frame, preview: &PushPreview) {
+    let count = preview.commits.len();
+    let mut text = vec![
+        Line::from(vec![
+            Span::raw("Envoyer "),
+            preview.branch.clone().bold(),
+            Span::raw(" sur "),
+            preview.target.clone().cyan().bold(),
+            Span::raw(" ?"),
+        ]),
+        Line::default(),
+    ];
+    if preview.sets_upstream {
+        text.push(Line::from(
+            "Nouvelle branche sur le distant : elle sera créée et reliée.".cyan(),
+        ));
+    }
+    text.push(Line::from(
+        format!("{count} commit{} à envoyer :", plural(count)).bold(),
+    ));
+    for subject in preview.commits.iter().rev().take(PUSH_MAX_COMMITS) {
+        text.push(Line::from(vec![
+            "  ↑ ".yellow(),
+            Span::raw(subject.clone()),
+        ]));
+    }
+    if count > PUSH_MAX_COMMITS {
+        text.push(Line::from(
+            format!("  … et {} autre(s)", count - PUSH_MAX_COMMITS).dark_gray(),
+        ));
+    }
+    text.extend([
+        Line::default(),
+        Line::from("⚠ Un envoi ne peut pas être annulé : d'autres personnes".yellow()),
+        Line::from("  pourront récupérer ces commits.".yellow()),
+        Line::default(),
+        Line::from(vec![
+            " o ".black().on_gray(),
+            " envoyer   ".into(),
+            " n ".black().on_gray(),
+            " non".into(),
+        ]),
+    ]);
+
+    let area = popup_area(frame.area(), 70, text.len() as u16 + 2);
+    let block = Block::bordered()
+        .title(" Envoyer (push) ? ".bold())
+        .border_style(Style::new().fg(Color::Yellow));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        area,
+    );
 }
 
 /// Vue arbre : la carte des branches à gauche, les versions de la branche choisie à droite.
@@ -168,6 +228,8 @@ fn draw_branch_menu(
         .map(|item| {
             let label = match item {
                 MenuItem::Switch => "⎇  Aller sur cette branche".to_string(),
+                MenuItem::Pull => "↓  Récupérer (pull)".to_string(),
+                MenuItem::Push => "↑  Envoyer (push)".to_string(),
                 MenuItem::Create => format!("+  Créer une branche depuis {branch}"),
                 MenuItem::Rename => "✎  Renommer".to_string(),
                 MenuItem::Delete => "-  Supprimer (annulable)".to_string(),
@@ -507,9 +569,10 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("a", "tout indexer"),
             ("c", "commit"),
             ("u", "annuler"),
+            ("p", "récupérer"),
+            ("P", "envoyer"),
             ("b", "arbre"),
             ("t", "chronologie"),
-            ("⇥", "panneau"),
             ("q", "quitter"),
         ],
         View::Timeline => &[
@@ -524,6 +587,9 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("↑↓", "choisir"),
             ("Entrée / clic droit", "menu"),
             ("u", "annuler"),
+            ("p", "récupérer"),
+            ("P", "envoyer"),
+            ("f", "actualiser"),
             ("t", "chronologie"),
             ("b", "fichiers"),
             ("q", "quitter"),
@@ -535,7 +601,10 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         hints.push(format!(" {label}  ").into());
     }
 
-    frame.render_widget(Paragraph::new(vec![flash, Line::from(hints)]), area);
+    frame.render_widget(
+        Paragraph::new(vec![flash, Line::from(hints)]).wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 fn draw_input_popup(frame: &mut Frame, kind: &InputKind, text: &str) {
@@ -828,7 +897,9 @@ mod tests {
         assert!(screen.contains("Fusionner…  (V2)"));
         assert!(!screen.contains("Aller sur cette branche"));
 
-        // Créer f1 depuis main.
+        // Créer f1 depuis main (après « Récupérer » et « Envoyer »).
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         for c in "f1".chars() {
             press(&mut app, KeyCode::Char(c));
@@ -882,6 +953,47 @@ mod tests {
         assert!(render(&app, 110, 22).contains("└─ f1"), "u restaure f1");
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn envoyer_avec_apercu_puis_confirmation() {
+        // Un dépôt distant sur le disque, et un clone où l'on travaille.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let remote = std::env::temp_dir().join(format!("rewind-ui-distant-{nanos}"));
+        std::fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        let dir = demo_repo();
+        git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&dir, &["push", "-q", "-u", "origin", "main"]);
+        git(&dir, &["commit", "-q", "-am", "Nouvelle version de a"]);
+
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+        press(&mut app, KeyCode::Char('P'));
+        let screen = render(&app, 100, 24);
+        println!("--- Aperçu de l'envoi ---\n{screen}");
+        assert!(screen.contains("Envoyer main sur origin/main ?"));
+        assert!(screen.contains("1 commit à envoyer"));
+        assert!(screen.contains("↑ Nouvelle version de a"));
+        assert!(screen.contains("ne peut pas être annulé"));
+
+        // o : le message « en cours » s'affiche, puis la boucle lance l'envoi.
+        press(&mut app, KeyCode::Char('o'));
+        assert!(render(&app, 100, 24).contains("Envoi en cours"));
+        app.run_pending();
+        let screen = render(&app, 100, 24);
+        println!("--- Après l'envoi ---\n{screen}");
+        assert!(screen.contains("un envoi ne s'annule pas"));
+        assert!(screen.contains("à jour"), "plus rien à envoyer");
+
+        // Plus rien à envoyer : pas de fenêtre, juste un message.
+        press(&mut app, KeyCode::Char('P'));
+        assert!(matches!(app.mode, crate::app::Mode::Normal));
+
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(remote).ok();
     }
 
     #[test]

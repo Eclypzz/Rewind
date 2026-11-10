@@ -9,7 +9,8 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use rewind_core::{
-    BranchNode, FileEntry, GitError, JournalEntry, Repo, RepoStatus, RestorePreview, Version,
+    BranchNode, FileEntry, GitError, JournalEntry, PushPreview, Repo, RepoStatus, RestorePreview,
+    Version,
 };
 
 /// Délai entre deux rafraîchissements automatiques.
@@ -58,6 +59,8 @@ pub enum View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuItem {
     Switch,
+    Pull,
+    Push,
     Create,
     Rename,
     Delete,
@@ -66,10 +69,13 @@ pub enum MenuItem {
 }
 
 impl MenuItem {
-    /// Entrées proposées pour une branche (on ne quitte ni ne supprime la branche actuelle).
+    /// Entrées proposées pour une branche. On ne quitte ni ne supprime la branche
+    /// actuelle ; pull et push ne concernent que la branche actuelle.
     pub fn for_branch(is_current: bool) -> Vec<MenuItem> {
         let mut items = Vec::new();
-        if !is_current {
+        if is_current {
+            items.extend([MenuItem::Pull, MenuItem::Push]);
+        } else {
             items.push(MenuItem::Switch);
         }
         items.extend([MenuItem::Create, MenuItem::Rename]);
@@ -116,6 +122,17 @@ pub enum Mode {
     },
     /// Confirmation avant de supprimer une branche.
     ConfirmDelete { branch: String },
+    /// Confirmation avant d'envoyer des commits (non annulable), avec l'aperçu.
+    ConfirmPush { preview: PushPreview },
+}
+
+/// Opération réseau en attente. Elle peut prendre plusieurs secondes : on affiche
+/// d'abord « en cours… », puis la boucle principale la lance après avoir dessiné.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkOp {
+    Fetch,
+    Pull,
+    Push,
 }
 
 /// Message temporaire affiché en bas de l'écran.
@@ -148,6 +165,8 @@ pub struct App {
     /// Zone où l'arbre a été dessiné, pour savoir sur quelle ligne on clique.
     /// `Cell` permet de la mettre à jour pendant le dessin, qui n'a qu'un accès en lecture.
     pub tree_area: Cell<Rect>,
+    /// Opération réseau à lancer au prochain tour de boucle.
+    pub pending: Option<NetworkOp>,
     pub should_quit: bool,
     last_refresh: Instant,
 }
@@ -168,6 +187,7 @@ impl App {
             timeline_selected: 0,
             tree_selected: 0,
             tree_area: Cell::new(Rect::default()),
+            pending: None,
             should_quit: false,
             last_refresh: Instant::now(),
         };
@@ -268,7 +288,59 @@ impl App {
             } => self.on_key_menu(key.code, branch, items, selected),
             mode @ (Mode::ConfirmUndo { .. }
             | Mode::ConfirmRewind { .. }
-            | Mode::ConfirmDelete { .. }) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmDelete { .. }
+            | Mode::ConfirmPush { .. }) => self.on_key_confirm(key.code, mode),
+        }
+    }
+
+    /// Prépare une opération réseau : le message « en cours » s'affiche d'abord.
+    fn start_network(&mut self, op: NetworkOp) {
+        let message = match op {
+            NetworkOp::Fetch => "⏳ Actualisation du distant…",
+            NetworkOp::Pull => "⏳ Récupération en cours…",
+            NetworkOp::Push => "⏳ Envoi en cours…",
+        };
+        self.flash = Some(Flash::Success(message.into()));
+        self.pending = Some(op);
+    }
+
+    /// Lance l'opération réseau en attente (appelé par la boucle principale, après le dessin).
+    pub fn run_pending(&mut self) {
+        let Some(op) = self.pending.take() else {
+            return;
+        };
+        let journal_before = self.timeline.len();
+        let result = match op {
+            NetworkOp::Fetch => self.repo.fetch(),
+            NetworkOp::Pull => self.repo.pull(),
+            NetworkOp::Push => self.repo.push(),
+        };
+        self.refresh();
+        let journaled = self.timeline.len() > journal_before;
+        self.flash = Some(match (result, op) {
+            (Err(error), _) => Flash::Error(error.to_string()),
+            // Un pull qui a vraiment changé quelque chose est annulable.
+            (Ok(description), NetworkOp::Pull) if journaled => {
+                Flash::Success(format!("✓ {description}   (u pour annuler)"))
+            }
+            (Ok(description), NetworkOp::Push) => {
+                Flash::Success(format!("✓ {description}   (un envoi ne s'annule pas)"))
+            }
+            (Ok(description), _) => Flash::Success(format!("✓ {description}")),
+        });
+    }
+
+    /// Ouvre l'aperçu du push, ou explique pourquoi il n'y a rien à envoyer.
+    fn ask_push(&mut self) {
+        match self.repo.push_preview() {
+            Ok(preview) if preview.commits.is_empty() && !preview.sets_upstream => {
+                self.flash = Some(Flash::Success(format!(
+                    "Rien à envoyer : {} est à jour sur {}.",
+                    preview.branch, preview.target
+                )))
+            }
+            Ok(preview) => self.mode = Mode::ConfirmPush { preview },
+            Err(error) => self.flash = Some(Flash::Error(error.to_string())),
         }
     }
 
@@ -330,6 +402,18 @@ impl App {
             }
             KeyCode::Char('b') => {
                 self.toggle_view(View::Tree);
+                return;
+            }
+            KeyCode::Char('f') => {
+                self.start_network(NetworkOp::Fetch);
+                return;
+            }
+            KeyCode::Char('p') => {
+                self.start_network(NetworkOp::Pull);
+                return;
+            }
+            KeyCode::Char('P') => {
+                self.ask_push();
                 return;
             }
             KeyCode::Char('u') => {
@@ -485,6 +569,8 @@ impl App {
                     let result = self.repo.switch_branch(&branch);
                     self.after_action(result);
                 }
+                MenuItem::Pull => self.start_network(NetworkOp::Pull),
+                MenuItem::Push => self.ask_push(),
                 MenuItem::Create => {
                     self.mode = Mode::Input {
                         kind: InputKind::CreateBranch { from: branch },
@@ -586,6 +672,10 @@ impl App {
     fn on_key_confirm(&mut self, code: KeyCode, mode: Mode) {
         match code {
             KeyCode::Char('o') | KeyCode::Char('y') | KeyCode::Enter => {
+                if let Mode::ConfirmPush { .. } = mode {
+                    self.start_network(NetworkOp::Push);
+                    return;
+                }
                 let result = match &mode {
                     Mode::ConfirmRewind { entry, .. } => self.repo.rewind_to(entry),
                     Mode::ConfirmDelete { branch } => self.repo.delete_branch(branch),

@@ -8,6 +8,7 @@ mod actions;
 mod branches;
 mod git;
 mod journal;
+mod remote;
 mod snapshot;
 mod status;
 
@@ -15,5 +16,6 @@ mod status;
 pub use branches::{Branch, BranchNode, Version};
 pub use git::{GitError, Repo};
 pub use journal::JournalEntry;
+pub use remote::PushPreview;
 pub use snapshot::{RestorePreview, Snapshot};
 pub use status::{BranchInfo, Change, EntryKind, FileEntry, RepoStatus};

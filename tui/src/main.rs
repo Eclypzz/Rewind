@@ -65,6 +65,11 @@ fn main() -> ExitCode {
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
     while !app.should_quit {
         terminal.draw(|frame| ui::draw(frame, app))?;
+        // Une opération réseau demandée : l'écran affiche déjà « en cours… », on la lance.
+        if app.pending.is_some() {
+            app.run_pending();
+            continue;
+        }
 
         // On attend une touche au maximum 250 ms, puis on redessine quand même :
         // ça permet le rafraîchissement automatique.

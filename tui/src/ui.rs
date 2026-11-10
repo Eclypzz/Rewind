@@ -6,10 +6,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 use rewind_core::{
-    BranchNode, Change, FileEntry, GitHistoryEntry, PushPreview, RepoStatus, RestorePreview,
+    BranchNode, Change, FileEntry, PushPreview, RepoStatus, RestorePreview, TRASH_DAYS,
 };
 
-use crate::app::{App, Flash, InputKind, MenuItem, Mode, Panel, TimelineTab, View, HISTORY_MENU};
+use crate::app::{
+    unix_now, App, Flash, InputKind, MenuItem, Mode, Panel, TimelineTab, View, HISTORY_MENU,
+    SAVE_MENU, TRASH_MENU,
+};
 
 /// En dessous de cette largeur, les panneaux s'empilent verticalement.
 const NARROW_WIDTH: u16 = 90;
@@ -52,17 +55,164 @@ pub fn draw(frame: &mut Frame, app: &App) {
             entry,
             steps,
             preview,
-        } => draw_rewind_popup(frame, &entry.description, Some(*steps), preview),
+        } => draw_rewind_popup(
+            frame,
+            "Revenir à l'état juste avant :",
+            &entry.description,
+            Some(*steps),
+            preview,
+        ),
         Mode::ConfirmDelete { branch } => draw_delete_popup(frame, branch),
         Mode::ConfirmPush { preview } => draw_push_popup(frame, preview),
-        Mode::HistoryMenu { entry, selected } => draw_history_menu(frame, entry, *selected),
+        Mode::HistoryMenu { entry, selected } => draw_choice(
+            frame,
+            &format!("{} — {}", entry.short, entry.description),
+            &HISTORY_MENU,
+            *selected,
+        ),
         Mode::ConfirmReset { entry, preview } => draw_rewind_popup(
             frame,
+            "Ramener la branche actuelle sur ce commit :",
             &format!("{} — {}", entry.short, entry.description),
             None,
             preview,
         ),
+        Mode::SaveMenu { save, selected } => draw_choice(
+            frame,
+            &format!("Sauvegarde auto {} — {}", save.short, save.branch),
+            &SAVE_MENU,
+            *selected,
+        ),
+        Mode::PickFile {
+            save,
+            files,
+            selected,
+        } => draw_choice(
+            frame,
+            &format!("Quel fichier restaurer depuis {} ?", save.short),
+            files,
+            *selected,
+        ),
+        Mode::ConfirmShadow { save, preview } => draw_rewind_popup(
+            frame,
+            "Remettre les fichiers comme dans la sauvegarde auto :",
+            &format!(
+                "{} — {} ({})",
+                save.short,
+                relative_time(unix_now(), save.timestamp),
+                save.branch
+            ),
+            None,
+            preview,
+        ),
+        Mode::TrashMenu { entry, selected } => draw_choice(
+            frame,
+            &format!("Ombre de {}", entry.branch),
+            &TRASH_MENU,
+            *selected,
+        ),
     }
+}
+
+/// Petite fenêtre de choix au centre de l'écran.
+fn draw_choice<S: AsRef<str>>(frame: &mut Frame, title: &str, options: &[S], selected: usize) {
+    let width = options
+        .iter()
+        .map(|o| o.as_ref().chars().count())
+        .chain([title.chars().count()])
+        .max()
+        .unwrap_or(20) as u16
+        + 8;
+    let area = popup_area(frame.area(), width, options.len() as u16 + 2);
+    let block = Block::bordered()
+        .title(format!(" {title} ").bold())
+        .border_style(Style::new().fg(Color::Magenta));
+    let list = List::new(
+        options
+            .iter()
+            .map(|o| ListItem::new(o.as_ref().to_string())),
+    )
+    .block(block)
+    .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+    .highlight_symbol("▶ ");
+    let mut state = ListState::default().with_selected(Some(selected));
+    frame.render_widget(Clear, area);
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+/// Onglet « Sauvegardes » : l'ombre de la branche actuelle.
+fn draw_saves(frame: &mut Frame, area: Rect, app: &App, block: Block) {
+    if app.saves.is_empty() {
+        let text = vec![
+            Line::default(),
+            Line::from("Aucune sauvegarde automatique pour cette branche.").centered(),
+            Line::from(
+                "Toutes les 30 s, rewind sauvegarde ton travail non commité s'il a changé."
+                    .dark_gray(),
+            )
+            .centered(),
+        ];
+        frame.render_widget(Paragraph::new(text).block(block), area);
+        return;
+    }
+    let now = unix_now();
+    let items: Vec<ListItem> = app
+        .saves
+        .iter()
+        .map(|save| {
+            ListItem::new(Line::from(vec![
+                format!("{:<14}", relative_time(now, save.timestamp)).dark_gray(),
+                format!("{}  ", save.short).dark_gray(),
+                Span::raw(format!("Sauvegarde auto de {}", save.branch)),
+            ]))
+        })
+        .collect();
+    render_list(frame, area, block, items, app.saves_selected);
+}
+
+/// Onglet « Corbeille » : les ombres des branches supprimées.
+fn draw_trash(frame: &mut Frame, area: Rect, app: &App, block: Block) {
+    if app.trash.is_empty() {
+        let text = vec![
+            Line::default(),
+            Line::from("La corbeille est vide.").centered(),
+            Line::from(
+                format!("L'ombre d'une branche supprimée y reste {TRASH_DAYS} jours.").dark_gray(),
+            )
+            .centered(),
+        ];
+        frame.render_widget(Paragraph::new(text).block(block), area);
+        return;
+    }
+    let now = unix_now();
+    let items: Vec<ListItem> = app
+        .trash
+        .iter()
+        .map(|entry| {
+            let status = if entry.kept {
+                "★ gardée".yellow()
+            } else {
+                // Jours restants, arrondis au-dessus : « encore 1 j » jusqu'à la dernière seconde.
+                let remaining = (entry.deleted_at + TRASH_DAYS * 86_400).saturating_sub(now);
+                format!("encore {} j", remaining.div_ceil(86_400)).dark_gray()
+            };
+            ListItem::new(Line::from(vec![
+                entry.branch.clone().bold(),
+                format!("   supprimée {}   ", relative_time(now, entry.deleted_at)).dark_gray(),
+                status,
+            ]))
+        })
+        .collect();
+    render_list(frame, area, block, items, app.trash_selected);
+}
+
+fn render_list(frame: &mut Frame, area: Rect, block: Block, items: Vec<ListItem>, selected: usize) {
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶ ");
+    let mut state = ListState::default().with_selected(Some(selected));
+    frame.render_stateful_widget(list, area, &mut state);
 }
 
 /// Onglet « Historique Git » : tous les déplacements de HEAD, même hors de rewind.
@@ -97,20 +247,6 @@ fn draw_git_history(frame: &mut Frame, area: Rect, app: &App, block: Block) {
         .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
         .highlight_symbol("▶ ");
     let mut state = ListState::default().with_selected(Some(app.git_selected));
-    frame.render_stateful_widget(list, area, &mut state);
-}
-
-fn draw_history_menu(frame: &mut Frame, entry: &GitHistoryEntry, selected: usize) {
-    let area = popup_area(frame.area(), 64, HISTORY_MENU.len() as u16 + 2);
-    let block = Block::bordered()
-        .title(format!(" {} — {} ", entry.short, entry.description).bold())
-        .border_style(Style::new().fg(Color::Magenta));
-    let list = List::new(HISTORY_MENU.iter().map(|label| ListItem::new(*label)))
-        .block(block)
-        .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-        .highlight_symbol("▶ ");
-    let mut state = ListState::default().with_selected(Some(selected));
-    frame.render_widget(Clear, area);
     frame.render_stateful_widget(list, area, &mut state);
 }
 
@@ -194,7 +330,11 @@ fn draw_tree(frame: &mut Frame, area: Rect, app: &App) {
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(Color::Blue));
 
-    let items: Vec<ListItem> = app.tree.iter().map(tree_line).collect();
+    let items: Vec<ListItem> = app
+        .tree
+        .iter()
+        .map(|node| tree_line(node, app.shadows.contains(&node.branch.name)))
+        .collect();
     let list = List::new(items)
         .block(block)
         .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
@@ -206,7 +346,7 @@ fn draw_tree(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Une ligne de l'arbre : `│  ├─ f1.2  ● actuelle  ↑1`.
-fn tree_line(node: &BranchNode) -> ListItem<'static> {
+fn tree_line(node: &BranchNode, has_shadow: bool) -> ListItem<'static> {
     let mut prefix = String::new();
     for &ancestor_was_last in &node.ancestors_last {
         prefix.push_str(if ancestor_was_last { "   " } else { "│  " });
@@ -233,6 +373,9 @@ fn tree_line(node: &BranchNode) -> ListItem<'static> {
     }
     if branch.behind > 0 {
         spans.push(format!("  ↓{}", branch.behind).magenta());
+    }
+    if has_shadow {
+        spans.push("  · ombre".dark_gray().italic());
     }
     ListItem::new(Line::from(spans))
 }
@@ -358,32 +501,33 @@ fn draw_delete_popup(frame: &mut Frame, branch: &str) {
 
 /// Vue chronologie : toutes les actions, la plus récente en haut.
 fn draw_timeline(frame: &mut Frame, area: Rect, app: &App) {
-    // Deux onglets dans le titre : l'actif est en couleur inversée.
-    let tab = |label: String, active: bool| {
-        if active {
+    // Les onglets dans le titre : l'actif est en couleur inversée.
+    let mut title = Vec::new();
+    for tab in TimelineTab::ALL {
+        let label = match tab {
+            TimelineTab::Actions => format!(" Chronologie ({} actions) ", app.timeline.len()),
+            TimelineTab::Git => " Historique Git ".to_string(),
+            TimelineTab::Saves => " Sauvegardes auto ".to_string(),
+            TimelineTab::Trash => " Corbeille ".to_string(),
+        };
+        title.push(if tab == app.timeline_tab {
             label.bold().black().on_magenta()
         } else {
             label.dark_gray()
-        }
-    };
-    let on_actions = app.timeline_tab == TimelineTab::Actions;
-    let title = Line::from(vec![
-        tab(
-            format!(" Chronologie ({} actions) ", app.timeline.len()),
-            on_actions,
-        ),
-        " ".into(),
-        tab(" Historique Git ".to_string(), !on_actions),
-        "  ⇥ ".dark_gray(),
-    ]);
+        });
+        title.push(" ".into());
+    }
+    title.push(" ⇥ ".dark_gray());
     let block = Block::bordered()
-        .title(title)
+        .title(Line::from(title))
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(Color::Magenta));
 
-    if !on_actions {
-        draw_git_history(frame, area, app, block);
-        return;
+    match app.timeline_tab {
+        TimelineTab::Actions => {}
+        TimelineTab::Git => return draw_git_history(frame, area, app, block),
+        TimelineTab::Saves => return draw_saves(frame, area, app, block),
+        TimelineTab::Trash => return draw_trash(frame, area, app, block),
     }
 
     if app.timeline.is_empty() {
@@ -434,13 +578,6 @@ fn relative_time(now: u64, timestamp: u64) -> String {
     }
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default()
-}
-
 /// En-tête : nom du dépôt, branche, distant, dernière action.
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let title = Line::from(vec![
@@ -450,7 +587,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let block = Block::bordered().title(title);
 
     let mut lines = match &app.status {
-        Some(status) => vec![branch_line(status), remote_line(status)],
+        Some(status) => vec![branch_line(status, app.last_save), remote_line(status)],
         None => vec![Line::from("…")],
     };
     lines.push(match app.last_action() {
@@ -464,7 +601,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-fn branch_line(status: &RepoStatus) -> Line<'static> {
+fn branch_line(status: &RepoStatus, last_save: Option<u64>) -> Line<'static> {
     let branch = &status.branch;
     let mut spans = vec![Span::raw("Branche : ")];
 
@@ -493,6 +630,17 @@ fn branch_line(status: &RepoStatus) -> Line<'static> {
             format!("   ⚠ {conflicts} fichier(s) en conflit")
                 .red()
                 .bold(),
+        );
+    }
+
+    if let Some(saved) = last_save {
+        spans.push(
+            format!(
+                "   · ombre sauvegardée {}",
+                relative_time(unix_now(), saved)
+            )
+            .dark_gray()
+            .italic(),
         );
     }
     Line::from(spans)
@@ -659,7 +807,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         View::Timeline => &[
             ("↑↓", "choisir"),
             ("Entrée", "revenir / récupérer"),
-            ("⇥", "rewind / Git"),
+            ("⇥", "onglet"),
             ("u", "annuler"),
             ("b", "arbre"),
             ("t", "fichiers"),
@@ -744,33 +892,30 @@ fn draw_undo_popup(frame: &mut Frame, description: &str) {
 /// Nombre maximum de fichiers listés dans l'aperçu.
 const PREVIEW_MAX_FILES: usize = 8;
 
-/// Aperçu avant un retour en arrière. `steps` : nombre d'actions rewind défaites
-/// (retour dans la chronologie), `None` pour un retour sur un commit de l'historique Git.
+/// Aperçu avant un retour en arrière. `intro` dit de quel retour il s'agit ;
+/// `steps` : nombre d'actions rewind défaites (retour dans la chronologie), sinon `None`.
 fn draw_rewind_popup(
     frame: &mut Frame,
+    intro: &str,
     description: &str,
     steps: Option<usize>,
     preview: &RestorePreview,
 ) {
-    let mut text = match steps {
-        Some(steps) => vec![
-            Line::from("Revenir à l'état juste avant :"),
-            Line::from(vec!["→ ".magenta(), description.to_string().bold()]),
-            Line::from(
-                format!(
-                    "{steps} action{} ser{} défaite{}.",
-                    plural(steps),
-                    if steps > 1 { "ont" } else { "a" },
-                    plural(steps)
-                )
-                .dark_gray(),
-            ),
-        ],
-        None => vec![
-            Line::from("Ramener la branche actuelle sur ce commit :"),
-            Line::from(vec!["→ ".magenta(), description.to_string().bold()]),
-        ],
-    };
+    let mut text = vec![
+        Line::from(intro.to_string()),
+        Line::from(vec!["→ ".magenta(), description.to_string().bold()]),
+    ];
+    if let Some(steps) = steps {
+        text.push(Line::from(
+            format!(
+                "{steps} action{} ser{} défaite{}.",
+                plural(steps),
+                if steps > 1 { "ont" } else { "a" },
+                plural(steps)
+            )
+            .dark_gray(),
+        ));
+    }
     text.push(Line::default());
 
     if preview.is_empty() {
@@ -1093,6 +1238,70 @@ mod tests {
         press(&mut app, KeyCode::Char('o'));
         assert_eq!(app.repo.run(&["rev-parse", "HEAD"]).unwrap().trim(), lost);
         assert!(app.last_action().unwrap().starts_with("Ramener main sur"));
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn memoire_locale_sauvegardes_et_corbeille() {
+        let dir = demo_repo(); // a.txt modifié (« v2 »), notes.txt non suivi
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+
+        // La sauvegarde automatique (faite toutes les 30 s par la boucle principale).
+        app.autosave();
+        let screen = render(&app, 110, 22);
+        assert!(screen.contains("· ombre sauvegardée à l'instant"));
+
+        // L'accident, hors de rewind : le travail non commité est effacé.
+        git(&dir, &["reset", "-q", "--hard"]);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "v1");
+
+        // t, puis ⇥ ⇥ : l'onglet des sauvegardes.
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        let screen = render(&app, 110, 22);
+        println!("--- Sauvegardes auto ---\n{screen}");
+        assert!(screen.contains("Sauvegarde auto de main"));
+
+        // Restaurer un seul fichier : a.txt.
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 110, 22);
+        println!("--- Choix du fichier ---\n{screen}");
+        assert!(screen.contains("Quel fichier restaurer"));
+        assert!(screen.contains("a.txt"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "v2");
+
+        // La corbeille : une branche supprimée hors de rewind garde son ombre.
+        app.repo.create_branch("f1", "main").unwrap();
+        app.repo.switch_branch("f1").unwrap();
+        std::fs::write(dir.join("f1.txt"), "travail de f1").unwrap();
+        app.autosave();
+        std::fs::remove_file(dir.join("f1.txt")).unwrap();
+        git(&dir, &["switch", "-q", "main"]);
+        git(&dir, &["branch", "-q", "-D", "f1"]);
+        app.autosave(); // range l'ombre de f1 dans la corbeille
+
+        press(&mut app, KeyCode::Tab);
+        let screen = render(&app, 110, 22);
+        println!("--- Corbeille ---\n{screen}");
+        assert!(screen.contains("f1"));
+        assert!(screen.contains("encore 7 j"));
+
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 110, 22);
+        println!("--- Menu de l'ombre ---\n{screen}");
+        assert!(screen.contains("Recréer la branche"));
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            app.repo
+                .run(&["rev-parse", "-q", "--verify", "refs/heads/f1"])
+                .is_ok(),
+            "f1 est recréée"
+        );
 
         std::fs::remove_dir_all(dir).ok();
     }

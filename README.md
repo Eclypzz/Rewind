@@ -33,6 +33,7 @@ rewind part d'une règle simple :
 | **Tout est annulable** | `u` annule la dernière action ; l'appuyer de nouveau la rétablit |
 | **Chronologie** | Toutes les actions passées ; revenir juste avant n'importe laquelle, avec un aperçu |
 | **Récupération** | L'historique Git (reflog) traduit en français : un commit effacé par une commande tapée ailleurs est signalé « perdu » et récupérable |
+| **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée reste 7 jours en corbeille |
 | **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune |
 | **Aperçus** | Avant chaque retour en arrière et chaque envoi : ce qui va changer, fichier par fichier |
 
@@ -66,7 +67,7 @@ rewind s'utilise au clavier ; la souris marche aussi dans l'arbre (clic, clic dr
 | `a` | Tout indexer |
 | `c` | Commit |
 | `u` | Annuler la dernière action (encore `u` : la rétablir) |
-| `t` | Chronologie ; `⇥` bascule sur l'historique Git |
+| `t` | Chronologie ; `⇥` passe aux onglets historique Git, sauvegardes auto et corbeille |
 | `b` | Arbre des branches ; `Entrée` ou clic droit ouvre le menu d'une branche |
 | `f` / `p` / `P` | Actualiser le distant / récupérer (pull) / envoyer (push) |
 | `q` | Quitter |
@@ -95,6 +96,25 @@ protégée, on peut toujours revenir au présent.
 
 L'arbre du dossier de travail est calculé sur une **copie temporaire de l'index**
 (`GIT_INDEX_FILE`) : le vrai index de l'utilisateur n'est jamais modifié.
+
+### Les ombres (mémoire locale)
+
+Pendant que rewind est ouvert, il sauvegarde toutes les 30 secondes le dossier de
+travail de la branche actuelle, **seulement s'il y a du travail non commité et
+qu'il a changé**. Chaque sauvegarde est un commit caché, rattaché à la précédente :
+
+```text
+main ──●──●
+           \
+f1          ●────────●             ← vrais commits
+             \        \
+ombre de f1   ○──○──○──○──○──○     ← sauvegardes automatiques
+```
+
+L'ombre vit dans `refs/rewind/shadow/<branche>`, jamais dans une vraie branche :
+elle n'encombre pas la liste des branches et ne part pas avec un push. Quand une
+branche est supprimée, son ombre passe 7 jours dans `refs/rewind/trash/`, sauf si
+on choisit de la garder.
 
 ### La filiation des branches
 
@@ -146,7 +166,8 @@ Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/dem
 ## Feuille de route
 
 - **V1** ✅ HUD, actions annulables, chronologie, récupération, arbre des branches, pull et push
-- **V1.5** Mémoire locale : sauvegardes automatiques du travail jamais commité
+- **V1.5** ✅ Mémoire locale : sauvegardes automatiques du travail jamais commité
+  (à venir : protection quand rewind est fermé, stockage hors du dépôt)
 - **V2** Voyager dans le temps : historique d'un fichier, recherche du commit qui a
   cassé quelque chose (bisect visuel), merge avec aperçu, assemblage de versions
 - **V3** IA : messages de commit, explications, aide aux conflits

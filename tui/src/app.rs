@@ -10,8 +10,16 @@ use ratatui::crossterm::event::{
 use ratatui::layout::Rect;
 use rewind_core::{
     BranchNode, FileEntry, GitError, GitHistoryEntry, JournalEntry, PushPreview, Repo, RepoStatus,
-    RestorePreview, Version,
+    RestorePreview, ShadowSave, TrashEntry, Version,
 };
+
+/// L'heure actuelle en secondes Unix.
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
 
 /// Délai entre deux rafraîchissements automatiques.
 const AUTO_REFRESH: Duration = Duration::from_secs(2);
@@ -58,14 +66,37 @@ pub enum View {
     Tree,
 }
 
-/// Les deux onglets de la chronologie.
+/// Les onglets de la chronologie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineTab {
     /// Les actions faites avec rewind (annulables).
     Actions,
     /// Tous les déplacements de HEAD, même hors de rewind (reflog).
     Git,
+    /// Les sauvegardes automatiques de la branche actuelle (son ombre).
+    Saves,
+    /// Les ombres des branches supprimées.
+    Trash,
 }
+
+impl TimelineTab {
+    pub const ALL: [TimelineTab; 4] = [
+        TimelineTab::Actions,
+        TimelineTab::Git,
+        TimelineTab::Saves,
+        TimelineTab::Trash,
+    ];
+
+    fn next(self) -> TimelineTab {
+        TimelineTab::ALL[(self as usize + 1) % TimelineTab::ALL.len()]
+    }
+}
+
+/// Délai entre deux sauvegardes automatiques (seulement si quelque chose a changé).
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Nombre maximum de sauvegardes automatiques affichées.
+const SAVES_LIMIT: usize = 200;
 
 /// Les entrées du menu d'une branche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,12 +177,40 @@ pub enum Mode {
         entry: GitHistoryEntry,
         preview: RestorePreview,
     },
+    /// Menu d'une sauvegarde automatique.
+    SaveMenu { save: ShadowSave, selected: usize },
+    /// Choix du fichier à restaurer seul depuis une sauvegarde.
+    PickFile {
+        save: ShadowSave,
+        files: Vec<String>,
+        selected: usize,
+    },
+    /// Confirmation avant de restaurer tout le dossier depuis une sauvegarde.
+    ConfirmShadow {
+        save: ShadowSave,
+        preview: RestorePreview,
+    },
+    /// Menu d'une ombre de la corbeille.
+    TrashMenu { entry: TrashEntry, selected: usize },
 }
 
 /// Entrées du menu d'une ligne de l'historique Git.
 pub const HISTORY_MENU: [&str; 2] = [
     "+  Créer une branche sur ce commit (ne touche à rien)",
     "↺  Ramener la branche actuelle ici (annulable)",
+];
+
+/// Entrées du menu d'une sauvegarde automatique.
+pub const SAVE_MENU: [&str; 2] = [
+    "↺  Restaurer tout le dossier (aperçu, annulable)",
+    "◆  Restaurer un seul fichier…",
+];
+
+/// Entrées du menu d'une ombre de la corbeille.
+pub const TRASH_MENU: [&str; 3] = [
+    "⎇  Recréer la branche sur son dernier commit",
+    "↺  Restaurer ses fichiers ici (aperçu, annulable)",
+    "★  Garder cette ombre au-delà de 7 jours",
 ];
 
 /// Opération réseau en attente. Elle peut prendre plusieurs secondes : on affiche
@@ -194,6 +253,17 @@ pub struct App {
     pub git_history: Vec<GitHistoryEntry>,
     /// Ligne sélectionnée dans l'historique Git.
     pub git_selected: usize,
+    /// Sauvegardes automatiques de la branche actuelle, les plus récentes d'abord.
+    pub saves: Vec<ShadowSave>,
+    pub saves_selected: usize,
+    /// Ombres en corbeille (ou gardées).
+    pub trash: Vec<TrashEntry>,
+    pub trash_selected: usize,
+    /// Branches qui ont une ombre (affichées « · ombre » dans l'arbre).
+    pub shadows: Vec<String>,
+    /// Date de la dernière sauvegarde automatique de la branche actuelle.
+    pub last_save: Option<u64>,
+    last_autosave: Option<Instant>,
     /// Ligne sélectionnée dans l'arbre.
     pub tree_selected: usize,
     /// Zone où l'arbre a été dessiné, pour savoir sur quelle ligne on clique.
@@ -222,6 +292,13 @@ impl App {
             timeline_tab: TimelineTab::Actions,
             git_history: Vec::new(),
             git_selected: 0,
+            saves: Vec::new(),
+            saves_selected: 0,
+            trash: Vec::new(),
+            trash_selected: 0,
+            shadows: Vec::new(),
+            last_save: None,
+            last_autosave: None,
             tree_selected: 0,
             tree_area: Cell::new(Rect::default()),
             pending: None,
@@ -269,12 +346,29 @@ impl App {
         if self.view == View::Tree {
             self.refresh_tree();
         }
-        if self.view == View::Timeline && self.timeline_tab == TimelineTab::Git {
-            self.git_history = self.repo.git_history(GIT_HISTORY_LIMIT).unwrap_or_default();
-            self.git_selected = self
-                .git_selected
-                .min(self.git_history.len().saturating_sub(1));
+        if self.view == View::Timeline {
+            match self.timeline_tab {
+                TimelineTab::Actions => {}
+                TimelineTab::Git => {
+                    self.git_history = self.repo.git_history(GIT_HISTORY_LIMIT).unwrap_or_default();
+                }
+                TimelineTab::Saves => {
+                    self.saves = match self.repo.current_branch() {
+                        Some(branch) => self
+                            .repo
+                            .shadow_saves(&branch, SAVES_LIMIT)
+                            .unwrap_or_default(),
+                        None => Vec::new(),
+                    };
+                }
+                TimelineTab::Trash => self.trash = self.repo.trash().unwrap_or_default(),
+            }
         }
+        self.git_selected = self
+            .git_selected
+            .min(self.git_history.len().saturating_sub(1));
+        self.saves_selected = self.saves_selected.min(self.saves.len().saturating_sub(1));
+        self.trash_selected = self.trash_selected.min(self.trash.len().saturating_sub(1));
 
         // Si des éléments ont disparu, la sélection ne doit pas dépasser la liste.
         for panel in Panel::ALL {
@@ -293,6 +387,7 @@ impl App {
             Ok(tree) => self.tree = tree,
             Err(e) => self.flash = Some(Flash::Error(e.to_string())),
         }
+        self.shadows = self.repo.shadows().unwrap_or_default();
         self.tree_selected = self.tree_selected.min(self.tree.len().saturating_sub(1));
         self.load_versions();
     }
@@ -308,11 +403,31 @@ impl App {
         };
     }
 
-    /// Appelé à chaque tour de boucle : rafraîchit si nécessaire.
+    /// Appelé à chaque tour de boucle : rafraîchit et sauvegarde si nécessaire.
     pub fn tick(&mut self) {
+        if self
+            .last_autosave
+            .is_none_or(|last| last.elapsed() >= AUTOSAVE_INTERVAL)
+        {
+            self.autosave();
+        }
         if self.last_refresh.elapsed() >= AUTO_REFRESH {
             self.refresh();
         }
+    }
+
+    /// Sauvegarde automatique dans l'ombre (si quelque chose a changé), puis
+    /// rangement des ombres des branches supprimées dans la corbeille.
+    /// Une erreur ici ne doit jamais gêner l'utilisateur : elle est ignorée.
+    pub fn autosave(&mut self) {
+        let _ = self.repo.autosave();
+        let _ = self.repo.sweep_shadows(unix_now());
+        self.last_save = self
+            .repo
+            .current_branch()
+            .and_then(|branch| self.repo.shadow_saves(&branch, 1).ok())
+            .and_then(|saves| saves.first().map(|s| s.timestamp));
+        self.last_autosave = Some(Instant::now());
     }
 
     pub fn on_key(&mut self, key: KeyEvent) {
@@ -332,11 +447,128 @@ impl App {
             Mode::HistoryMenu { entry, selected } => {
                 self.on_key_history_menu(key.code, entry, selected)
             }
+            Mode::SaveMenu { save, selected } => self.on_key_save_menu(key.code, save, selected),
+            Mode::PickFile {
+                save,
+                files,
+                selected,
+            } => self.on_key_pick_file(key.code, save, files, selected),
+            Mode::TrashMenu { entry, selected } => {
+                self.on_key_trash_menu(key.code, entry, selected)
+            }
             mode @ (Mode::ConfirmUndo { .. }
             | Mode::ConfirmRewind { .. }
             | Mode::ConfirmDelete { .. }
             | Mode::ConfirmPush { .. }
-            | Mode::ConfirmReset { .. }) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmReset { .. }
+            | Mode::ConfirmShadow { .. }) => self.on_key_confirm(key.code, mode),
+        }
+    }
+
+    /// Déplace une sélection dans un menu de `count` entrées (en boucle).
+    fn step(selected: usize, count: usize, code: KeyCode) -> Option<usize> {
+        match code {
+            KeyCode::Down | KeyCode::Char('j') => Some((selected + 1) % count),
+            KeyCode::Up | KeyCode::Char('k') => Some((selected + count - 1) % count),
+            _ => None,
+        }
+    }
+
+    fn on_key_save_menu(&mut self, code: KeyCode, save: ShadowSave, selected: usize) {
+        if let Some(selected) = Self::step(selected, SAVE_MENU.len(), code) {
+            self.mode = Mode::SaveMenu { save, selected };
+            return;
+        }
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Enter | KeyCode::Char(' ') => match self.repo.preview_shadow(&save) {
+                Ok(preview) if preview.is_empty() => {
+                    self.flash = Some(Flash::Success(
+                        "Rien à restaurer : ton dossier est déjà dans cet état.".into(),
+                    ))
+                }
+                Ok(preview) if selected == 0 => self.mode = Mode::ConfirmShadow { save, preview },
+                Ok(preview) => {
+                    let files = preview.changes.into_iter().map(|(_, path)| path).collect();
+                    self.mode = Mode::PickFile {
+                        save,
+                        files,
+                        selected: 0,
+                    };
+                }
+                Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+            },
+            _ => self.mode = Mode::SaveMenu { save, selected },
+        }
+    }
+
+    fn on_key_pick_file(
+        &mut self,
+        code: KeyCode,
+        save: ShadowSave,
+        files: Vec<String>,
+        selected: usize,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        if let Some(selected) = Self::step(selected, files.len(), code) {
+            self.mode = Mode::PickFile {
+                save,
+                files,
+                selected,
+            };
+            return;
+        }
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let result = self.repo.restore_file_from_save(&save, &files[selected]);
+                self.after_action(result);
+            }
+            _ => {
+                self.mode = Mode::PickFile {
+                    save,
+                    files,
+                    selected,
+                }
+            }
+        }
+    }
+
+    fn on_key_trash_menu(&mut self, code: KeyCode, entry: TrashEntry, selected: usize) {
+        if let Some(selected) = Self::step(selected, TRASH_MENU.len(), code) {
+            self.mode = Mode::TrashMenu { entry, selected };
+            return;
+        }
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Enter | KeyCode::Char(' ') => match selected {
+                0 => {
+                    let result = self.repo.restore_branch_from_trash(&entry);
+                    self.after_action(result);
+                }
+                1 => match self.repo.preview_shadow(&entry.save) {
+                    Ok(preview) => {
+                        self.mode = Mode::ConfirmShadow {
+                            save: entry.save,
+                            preview,
+                        }
+                    }
+                    Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+                },
+                _ => {
+                    self.flash = Some(match self.repo.keep_shadow(&entry) {
+                        Ok(()) => Flash::Success(format!(
+                            "✓ L'ombre de {} est gardée, sans limite de durée.",
+                            entry.branch
+                        )),
+                        Err(error) => Flash::Error(error.to_string()),
+                    });
+                    self.refresh();
+                }
+            },
+            _ => self.mode = Mode::TrashMenu { entry, selected },
         }
     }
 
@@ -520,6 +752,8 @@ impl App {
             View::Timeline => {
                 self.timeline_selected = 0;
                 self.git_selected = 0;
+                self.saves_selected = 0;
+                self.trash_selected = 0;
                 self.refresh();
             }
             View::Tree => {
@@ -567,17 +801,18 @@ impl App {
 
     fn on_key_timeline(&mut self, code: KeyCode) {
         if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
-            self.timeline_tab = match self.timeline_tab {
-                TimelineTab::Actions => TimelineTab::Git,
-                TimelineTab::Git => TimelineTab::Actions,
-            };
+            self.timeline_tab = self.timeline_tab.next();
             self.git_selected = 0;
+            self.saves_selected = 0;
+            self.trash_selected = 0;
             self.refresh();
             return;
         }
         let (count, selected) = match self.timeline_tab {
             TimelineTab::Actions => (self.timeline.len(), &mut self.timeline_selected),
             TimelineTab::Git => (self.git_history.len(), &mut self.git_selected),
+            TimelineTab::Saves => (self.saves.len(), &mut self.saves_selected),
+            TimelineTab::Trash => (self.trash.len(), &mut self.trash_selected),
         };
         match code {
             KeyCode::Esc => self.view = View::Files,
@@ -590,6 +825,16 @@ impl App {
                 TimelineTab::Git => {
                     if let Some(entry) = self.git_history.get(self.git_selected).cloned() {
                         self.mode = Mode::HistoryMenu { entry, selected: 0 };
+                    }
+                }
+                TimelineTab::Saves => {
+                    if let Some(save) = self.saves.get(self.saves_selected).cloned() {
+                        self.mode = Mode::SaveMenu { save, selected: 0 };
+                    }
+                }
+                TimelineTab::Trash => {
+                    if let Some(entry) = self.trash.get(self.trash_selected).cloned() {
+                        self.mode = Mode::TrashMenu { entry, selected: 0 };
                     }
                 }
             },
@@ -771,6 +1016,7 @@ impl App {
                     Mode::ConfirmRewind { entry, .. } => self.repo.rewind_to(entry),
                     Mode::ConfirmDelete { branch } => self.repo.delete_branch(branch),
                     Mode::ConfirmReset { entry, .. } => self.repo.reset_to_commit(&entry.commit),
+                    Mode::ConfirmShadow { save, .. } => self.repo.restore_shadow(save),
                     _ => self.repo.undo_last(),
                 };
                 if result.is_ok() {

@@ -10,6 +10,7 @@ mod git;
 mod journal;
 mod recovery;
 mod remote;
+mod shadow;
 mod snapshot;
 mod status;
 
@@ -19,5 +20,6 @@ pub use git::{GitError, Repo};
 pub use journal::JournalEntry;
 pub use recovery::GitHistoryEntry;
 pub use remote::PushPreview;
+pub use shadow::{ShadowSave, TrashEntry, TRASH_DAYS};
 pub use snapshot::{RestorePreview, Snapshot};
 pub use status::{BranchInfo, Change, EntryKind, FileEntry, RepoStatus};

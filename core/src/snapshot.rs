@@ -156,6 +156,22 @@ impl Repo {
         })
     }
 
+    /// Un « snapshot » qui remet seulement les fichiers d'un arbre : HEAD, les
+    /// branches et l'index restent tels qu'ils sont. Sert à restaurer une
+    /// sauvegarde automatique (voir `shadow.rs`).
+    pub(crate) fn files_as_snapshot(&self, tree: &str) -> Result<Snapshot, GitError> {
+        let index_tree = self.run(&["write-tree"])?.trim().to_string();
+        Ok(Snapshot {
+            reference: tree.to_string(),
+            head_ref: self.head_ref(),
+            head: self.head_commit(),
+            branches: None,
+            parents: Vec::new(),
+            index_tree,
+            worktree_tree: tree.to_string(),
+        })
+    }
+
     /// L'arbre `tree` complété par les fichiers non suivis actuels
     /// (toujours sur une copie temporaire de l'index : le vrai n'est pas touché).
     fn tree_with_untracked(&self, tree: &str) -> Result<String, GitError> {
@@ -404,13 +420,13 @@ impl Repo {
         Ok(())
     }
 
-    fn head_commit(&self) -> Option<String> {
+    pub(crate) fn head_commit(&self) -> Option<String> {
         self.run(&["rev-parse", "-q", "--verify", "HEAD^{commit}"])
             .ok()
             .map(|s| s.trim().to_string())
     }
 
-    fn head_ref(&self) -> Option<String> {
+    pub(crate) fn head_ref(&self) -> Option<String> {
         self.run(&["symbolic-ref", "-q", "HEAD"])
             .ok()
             .map(|s| s.trim().to_string())
@@ -447,7 +463,12 @@ impl Repo {
         Ok(execute(cmd, &write)?.trim().to_string())
     }
 
-    fn commit_tree(&self, tree: &str, parents: &[&str], message: &str) -> Result<String, GitError> {
+    pub(crate) fn commit_tree(
+        &self,
+        tree: &str,
+        parents: &[&str],
+        message: &str,
+    ) -> Result<String, GitError> {
         let mut args = vec!["commit-tree", tree];
         for parent in parents {
             args.push("-p");

@@ -114,6 +114,16 @@ ombre de 1    ○──○──○──○──○──○     ← sauvegard
 3. Ombre qui suit la branche après un vrai commit
 4. Branche supprimée → ombre en corbeille, toujours restaurable pendant 7 jours
 
+### État (novembre 2026)
+
+- ✅ Les 4 critères sont couverts par des tests (`core/tests/shadow.rs`).
+- ✅ Dans le HUD : sauvegarde automatique toutes les 30 s pendant que rewind est ouvert,
+  onglets « Sauvegardes auto » et « Corbeille » dans la chronologie, « · ombre » dans
+  l'arbre et l'en-tête.
+- ⏳ Reste à faire : la **détection d'une branche fusionnée** (aujourd'hui, seule la
+  suppression d'une branche envoie son ombre en corbeille), puis le **mode tâche de
+  fond** et le **stockage hors du dépôt** (« Plus tard » ci-dessus).
+
 ---
 
 ## Choix techniques
@@ -137,8 +147,9 @@ Scénarios couverts par des tests automatisés :
 
 ## Feuille de route
 
-- **V1** : HUD, actions de base, chronologie et annulation, arbre des branches
-- **V1.5** : mémoire locale (branches fantômes, sauvegardes automatiques, corbeille)
+- **V1** ✅ : HUD, actions de base, chronologie et annulation, arbre des branches
+- **V1.5** ✅ (hors « plus tard ») : mémoire locale (branches fantômes, sauvegardes
+  automatiques, corbeille)
 - **V2** : voyager dans le temps et comprendre (détail ci-dessous)
 - **V3** : IA (détail ci-dessous)
 - **V4** : interface graphique Tauri branchée sur le même `core`, avec la carte

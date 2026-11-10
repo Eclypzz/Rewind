@@ -9,13 +9,16 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use rewind_core::{
-    BisectStep, BranchNode, FileEntry, GitError, GitHistoryEntry, JournalEntry, MergeKind,
-    MergePreview, MergeState, PushPreview, Repo, RepoStatus, RestorePreview, ShadowSave, Side,
-    TrashEntry, Version,
+    BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError, GitHistoryEntry,
+    JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, Repo, RepoStatus,
+    RestorePreview, ShadowSave, Side, TrashEntry, Version,
 };
 
 /// Nombre de versions proposées comme « dernière version qui marchait ».
 const PICK_GOOD_LIMIT: usize = 100;
+
+/// Nombre maximum de versions affichées dans l'historique d'un fichier.
+const FILE_VERSIONS_LIMIT: usize = 200;
 
 /// L'heure actuelle en secondes Unix.
 pub fn unix_now() -> u64 {
@@ -72,6 +75,8 @@ pub enum View {
     Bisect,
     /// La résolution des conflits d'une fusion en cours.
     Conflicts,
+    /// L'historique d'un seul fichier.
+    FileHistory,
 }
 
 /// Les onglets de la chronologie.
@@ -208,6 +213,8 @@ pub enum Mode {
     ConfirmMerge { preview: MergePreview },
     /// Confirmation avant d'abandonner une fusion en cours.
     ConfirmAbortMerge,
+    /// Confirmation avant de remettre un fichier à une ancienne version.
+    ConfirmFileRestore { path: String, version: FileVersion },
     /// Choix de la dernière version qui marchait, avant la recherche du commit fautif.
     PickGood {
         versions: Vec<Version>,
@@ -293,6 +300,12 @@ pub struct App {
     pub merge: Option<MergeState>,
     /// Fichier en conflit sélectionné.
     pub conflict_selected: usize,
+    /// Historique d'un fichier : son chemin, ses versions (de la plus ancienne à la
+    /// plus récente), la version choisie et ce qu'elle a changé.
+    pub history_path: Option<String>,
+    pub file_versions: Vec<FileVersion>,
+    pub version_selected: usize,
+    pub version_diff: Vec<DiffLine>,
     last_autosave: Option<Instant>,
     /// Ligne sélectionnée dans l'arbre.
     pub tree_selected: usize,
@@ -333,6 +346,10 @@ impl App {
             bisect: None,
             merge: None,
             conflict_selected: 0,
+            history_path: None,
+            file_versions: Vec::new(),
+            version_selected: 0,
+            version_diff: Vec::new(),
             last_autosave: None,
             tree_selected: 0,
             tree_area: Cell::new(Rect::default()),
@@ -520,7 +537,8 @@ impl App {
             | Mode::ConfirmReset { .. }
             | Mode::ConfirmShadow { .. }
             | Mode::ConfirmMerge { .. }
-            | Mode::ConfirmAbortMerge) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmAbortMerge
+            | Mode::ConfirmFileRestore { .. }) => self.on_key_confirm(key.code, mode),
         }
     }
 
@@ -718,6 +736,68 @@ impl App {
         self.refresh();
     }
 
+    /// Ouvre l'historique du fichier sélectionné (touche v dans la vue des fichiers).
+    fn open_file_history(&mut self) {
+        let index = self.selected[self.focus.index()];
+        let Some(path) = self.files(self.focus).get(index).map(|f| f.path.clone()) else {
+            self.flash = Some(Flash::Error(
+                "Choisis d'abord un fichier dans un des panneaux.".into(),
+            ));
+            return;
+        };
+        match self.repo.file_history(&path, FILE_VERSIONS_LIMIT) {
+            Ok(versions) if versions.is_empty() => {
+                self.flash = Some(Flash::Error(format!(
+                    "{path} n'a pas encore d'historique : il n'a jamais été commité."
+                )))
+            }
+            Ok(versions) => {
+                // On se place sur la version la plus récente.
+                self.version_selected = versions.len() - 1;
+                self.file_versions = versions;
+                self.history_path = Some(path);
+                self.view = View::FileHistory;
+                self.load_version_diff();
+            }
+            Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+        }
+    }
+
+    fn load_version_diff(&mut self) {
+        self.version_diff = self
+            .file_versions
+            .get(self.version_selected)
+            .and_then(|v| self.repo.file_diff(v).ok())
+            .unwrap_or_default();
+    }
+
+    /// Historique d'un fichier : ← → (ou ↑ ↓) pour voyager, Entrée pour revenir à
+    /// la version choisie, Échap pour revenir aux fichiers.
+    fn on_key_file_history(&mut self, code: KeyCode) {
+        let count = self.file_versions.len();
+        match code {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::Char('k') => {
+                self.version_selected = self.version_selected.saturating_sub(1);
+                self.load_version_diff();
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('l') | KeyCode::Char('j') => {
+                self.version_selected = (self.version_selected + 1).min(count.saturating_sub(1));
+                self.load_version_diff();
+            }
+            KeyCode::Enter => {
+                if let (Some(path), Some(version)) = (
+                    self.history_path.clone(),
+                    self.file_versions.get(self.version_selected).cloned(),
+                ) {
+                    self.mode = Mode::ConfirmFileRestore { path, version };
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('v') => self.view = View::Files,
+            KeyCode::Char('q') => self.should_quit = true,
+            _ => {}
+        }
+    }
+
     /// Résolution des conflits : m (ma version), l (leur version), e (corrigé moi-même),
     /// t (terminer), Échap (abandonner).
     fn on_key_conflicts(&mut self, code: KeyCode) {
@@ -896,6 +976,10 @@ impl App {
             self.on_key_conflicts(code);
             return;
         }
+        if self.view == View::FileHistory {
+            self.on_key_file_history(code);
+            return;
+        }
         // Touches communes à toutes les vues.
         match code {
             KeyCode::Char('q') => {
@@ -954,6 +1038,7 @@ impl App {
             View::Tree => self.on_key_tree(code),
             View::Bisect => self.on_key_bisect(code),
             View::Conflicts => self.on_key_conflicts(code),
+            View::FileHistory => self.on_key_file_history(code),
         }
     }
 
@@ -980,7 +1065,7 @@ impl App {
                     self.load_versions();
                 }
             }
-            View::Files | View::Bisect | View::Conflicts => {}
+            View::Files | View::Bisect | View::Conflicts | View::FileHistory => {}
         }
     }
 
@@ -994,6 +1079,7 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Char(' ') | KeyCode::Enter => self.toggle_selected(),
+            KeyCode::Char('v') => self.open_file_history(),
             KeyCode::Char('a') => {
                 let result = self.repo.stage_all();
                 self.after_action(result);
@@ -1260,6 +1346,9 @@ impl App {
                     // résolution s'ouvre au rafraîchissement.
                     Mode::ConfirmMerge { preview } => {
                         self.repo.merge_with_conflicts(&preview.source)
+                    }
+                    Mode::ConfirmFileRestore { path, version } => {
+                        self.repo.restore_file_version(path, version)
                     }
                     Mode::ConfirmAbortMerge => self
                         .repo

@@ -6,8 +6,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 use rewind_core::{
-    BisectStep, BranchNode, Change, FileEntry, MergeKind, MergePreview, PushPreview, RepoStatus,
-    RestorePreview, TRASH_DAYS,
+    BisectStep, BranchNode, Change, DiffLineKind, FileEntry, FileVersion, MergeKind, MergePreview,
+    PushPreview, RepoStatus, RestorePreview, TRASH_DAYS,
 };
 
 use crate::app::{
@@ -34,6 +34,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         (View::Tree, _) => draw_tree(frame, body, app),
         (View::Bisect, _) => draw_bisect(frame, body, app),
         (View::Conflicts, _) => draw_conflicts(frame, body, app),
+        (View::FileHistory, _) => draw_file_history(frame, body, app),
         (View::Files, Some(status)) if status.is_clean() => draw_clean(frame, body),
         (View::Files, Some(_)) => draw_files(frame, body, app),
         (View::Files, None) => frame.render_widget(
@@ -116,6 +117,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         ),
         Mode::ConfirmMerge { preview } => draw_merge_popup(frame, preview),
         Mode::ConfirmAbortMerge => draw_abort_merge_popup(frame),
+        Mode::ConfirmFileRestore { path, version } => draw_file_restore_popup(frame, path, version),
         Mode::PickGood { versions, selected } => {
             let now = unix_now();
             let labels: Vec<String> = versions
@@ -137,6 +139,132 @@ pub fn draw(frame: &mut Frame, app: &App) {
             )
         }
     }
+}
+
+/// Historique d'un fichier : la barre de temps en haut, les versions à gauche,
+/// ce que la version choisie a changé à droite.
+fn draw_file_history(frame: &mut Frame, area: Rect, app: &App) {
+    let path = app.history_path.as_deref().unwrap_or("?");
+    let [bar_area, rest] =
+        Layout::vertical([Constraint::Length(4), Constraint::Min(3)]).areas(area);
+    let [list_area, diff_area] = if area.width < NARROW_WIDTH {
+        Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)]).areas(rest)
+    } else {
+        Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)]).areas(rest)
+    };
+    let now = unix_now();
+    let count = app.file_versions.len();
+    let selected = app.version_selected.min(count.saturating_sub(1));
+
+    // La barre de temps : un point par version, la version choisie en surbrillance.
+    // Si elles ne tiennent pas toutes, on montre une fenêtre autour de la version choisie.
+    let bar_block = Block::bordered()
+        .title(format!(" Historique de {path} ").bold())
+        .border_type(BorderType::Thick)
+        .border_style(Style::new().fg(Color::Yellow));
+    let fits = (bar_area.width.saturating_sub(6) / 3).max(1) as usize;
+    let start = selected
+        .saturating_sub(fits / 2)
+        .min(count.saturating_sub(fits));
+    let mut bar = vec![if start > 0 {
+        "… ".dark_gray()
+    } else {
+        "  ".into()
+    }];
+    for i in start..count.min(start + fits) {
+        if i > start {
+            bar.push("──".dark_gray());
+        }
+        bar.push(if i == selected {
+            "◉".yellow().bold()
+        } else {
+            "●".dark_gray()
+        });
+    }
+    if start + fits < count {
+        bar.push(" …".dark_gray());
+    }
+    let info = match app.file_versions.get(selected) {
+        Some(v) => Line::from(vec![
+            format!("  Version {} / {count}", v.number).yellow().bold(),
+            format!("  {}  « {} »", v.short, v.subject).into(),
+            format!("  · {}, {}", v.author, relative_time(now, v.timestamp)).dark_gray(),
+        ]),
+        None => Line::from("  Aucune version."),
+    };
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(bar), info]).block(bar_block),
+        bar_area,
+    );
+
+    // Les versions, de la plus ancienne à la plus récente.
+    let items: Vec<ListItem> = app
+        .file_versions
+        .iter()
+        .map(|v| {
+            let mut spans = vec![
+                format!("{:>3}  ", v.number).yellow(),
+                Span::raw(v.subject.clone()),
+            ];
+            if v.path != path {
+                spans.push(format!("  ({})", v.path).dark_gray());
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let list = List::new(items)
+        .block(Block::bordered().title(format!(" Versions ({count}) ").bold()))
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶ ");
+    let mut state = ListState::default().with_selected(Some(selected));
+    frame.render_stateful_widget(list, list_area, &mut state);
+
+    // Ce que la version choisie a changé.
+    let lines: Vec<Line> = app
+        .version_diff
+        .iter()
+        .map(|line| match line.kind {
+            DiffLineKind::Hunk => Line::from(line.text.clone().cyan()),
+            DiffLineKind::Added => Line::from(format!("+ {}", line.text).green()),
+            DiffLineKind::Removed => Line::from(format!("- {}", line.text).red()),
+            DiffLineKind::Context => Line::from(format!("  {}", line.text).dark_gray()),
+        })
+        .collect();
+    let title = match app.file_versions.get(selected) {
+        Some(v) => format!(" Ce que la version {} a changé ", v.number),
+        None => " Changements ".to_string(),
+    };
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered().title(title.bold())),
+        diff_area,
+    );
+}
+
+fn draw_file_restore_popup(frame: &mut Frame, path: &str, version: &FileVersion) {
+    let area = popup_area(frame.area(), 70, 8);
+    let block = Block::bordered()
+        .title(" Revenir à cette version ? ".bold())
+        .border_style(Style::new().fg(Color::Yellow));
+    let text = vec![
+        Line::from(vec![
+            Span::raw("Remettre "),
+            path.to_string().bold(),
+            Span::raw(format!(" comme à la version {} :", version.number)),
+        ]),
+        Line::from(format!("  {}  « {} »", version.short, version.subject).yellow()),
+        Line::from("Seul ce fichier change. Annulable avec u.".dark_gray()),
+        Line::default(),
+        Line::from(vec![
+            " o ".black().on_gray(),
+            " oui   ".into(),
+            " n ".black().on_gray(),
+            " non".into(),
+        ]),
+    ];
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(text).block(block), area);
 }
 
 /// Vue de résolution des conflits : les fichiers à gauche, l'explication à droite.
@@ -1187,6 +1315,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("␣", "indexer/retirer"),
             ("a", "tout indexer"),
             ("c", "commit"),
+            ("v", "versions du fichier"),
             ("u", "annuler"),
             ("p", "récupérer"),
             ("P", "envoyer"),
@@ -1224,6 +1353,12 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ],
             _ => &[("Entrée", "fermer"), ("q", "quitter")],
         },
+        View::FileHistory => &[
+            ("← →", "voyager dans le temps"),
+            ("Entrée", "revenir à cette version"),
+            ("Échap", "retour"),
+            ("q", "quitter"),
+        ],
         View::Conflicts => &[
             ("↑↓", "choisir"),
             ("m", "ma version"),
@@ -1899,6 +2034,51 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join("a.txt")).unwrap(),
             "version de main"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn voyager_dans_l_historique_d_un_fichier() {
+        let dir = demo_repo(); // a.txt « v1 » commité, puis modifié
+        for (content, message) in [("v2", "Deuxième version"), ("v3", "Troisième version")] {
+            std::fs::write(dir.join("a.txt"), content).unwrap();
+            git(&dir, &["commit", "-q", "-am", message]);
+        }
+        std::fs::write(dir.join("a.txt"), "v4 en cours").unwrap();
+
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+        // a.txt est sélectionné dans « Modifiés » : v ouvre son historique.
+        press(&mut app, KeyCode::Char('v'));
+        assert_eq!(app.view, crate::app::View::FileHistory);
+        let screen = render(&app, 100, 24);
+        println!("--- Historique de a.txt ---\n{screen}");
+        assert!(screen.contains("Historique de a.txt"));
+        assert!(
+            screen.contains("●──●──◉"),
+            "la barre de temps, sur la dernière version"
+        );
+        assert!(screen.contains("Version 3 / 3"));
+        assert!(screen.contains("+ v3"));
+
+        // ← : on remonte à la version 1, puis on y revient.
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        let screen = render(&app, 100, 24);
+        println!("--- Version 1 ---\n{screen}");
+        assert!(screen.contains("◉──●──●"));
+        press(&mut app, KeyCode::Enter);
+        assert!(render(&app, 100, 24).contains("Revenir à cette version ?"));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "v1");
+
+        // u : le travail en cours revient.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "v4 en cours"
         );
         std::fs::remove_dir_all(dir).ok();
     }

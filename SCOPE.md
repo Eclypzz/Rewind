@@ -5,8 +5,18 @@
 
 ## Vision
 
-Un HUD dans le terminal pour utiliser Git sans peur : des actions simples,
-et chaque action peut être annulée.
+**Ne plus jamais être perdu dans son propre projet.**
+
+rewind a deux missions :
+
+1. **Simplifier Git** : des actions simples, et chaque action peut être annulée.
+2. **Donner une vue aérienne du projet et de son cycle de vie** : une carte des
+   fonctionnalités (branches), de leurs versions, et un retour en arrière facile
+   et visuel, pour retrouver rapidement l'origine d'un problème.
+
+Exemple type : un étudiant fait un mauvais commit, ou s'aperçoit qu'après
+plusieurs commits certaines fonctionnalités ne marchent plus. Avec rewind, il
+revient en arrière sur ses fichiers sans risque et trouve vite la cause.
 
 ## Règle d'or
 
@@ -28,7 +38,9 @@ de casser quelque chose.
 | Domaine        | Fonctionnalités |
 |----------------|-----------------|
 | HUD            | Branche actuelle, fichiers modifiés / indexés / non suivis, avance ou retard sur le distant |
-| Actions        | Indexer / désindexer un fichier, commit, créer / changer de branche, pull, push |
+| Actions        | Indexer / désindexer un fichier, commit, créer / changer / renommer / supprimer une branche, fetch, pull, push |
+| Arbre          | Carte des branches en arborescence (fonctionnalités et sous-fonctionnalités), panneau des versions (commits) de la branche sélectionnée, menu contextuel au clic droit ou au clavier |
+| Filiation      | rewind enregistre de quelle branche part chaque nouvelle branche ; pour les branches créées ailleurs, il la déduit (reflog, point de départ commun) |
 | Sécurité       | Aperçu et confirmation avant toute action risquée, snapshot automatique |
 | Chronologie    | Historique lisible des actions (outil + reflog Git), avec horodatage |
 | Annulation     | « Annuler la dernière action » et « Revenir à ce point » |
@@ -36,7 +48,9 @@ de casser quelque chose.
 
 ## V1 — Hors périmètre (volontairement)
 
-- Merge, rebase, résolution de conflits (la V1 signale seulement un conflit en cours)
+- Merge, rebase, résolution de conflits (la V1 signale seulement un conflit en cours) :
+  le menu de l'arbre affiche « Fusionner (V2) » sans le proposer
+- Statuts des branches, historique d'un fichier, recherche du commit fautif (V2)
 - IA (V3)
 - Interface graphique (V4, Tauri)
 - Submodules, LFS, plusieurs dépôts ouverts en même temps
@@ -123,8 +137,31 @@ Scénarios couverts par des tests automatisés :
 
 ## Feuille de route
 
-- **V1** : HUD, actions de base, chronologie et annulation
+- **V1** : HUD, actions de base, chronologie et annulation, arbre des branches
 - **V1.5** : mémoire locale (branches fantômes, sauvegardes automatiques, corbeille)
-- **V2** : merge et rebase annulables, graphe des commits, affichage des diffs
-- **V3** : IA (messages de commit, « explique-moi », aide aux conflits)
-- **V4** : interface graphique Tauri branchée sur le même `core`
+- **V2** : voyager dans le temps et comprendre (détail ci-dessous)
+- **V3** : IA (détail ci-dessous)
+- **V4** : interface graphique Tauri branchée sur le même `core`, avec la carte
+  du projet en vrai graphique (bulles, liens courbes)
+
+### V2 — Voyager dans le temps et comprendre
+
+| Domaine              | Fonctionnalités |
+|----------------------|-----------------|
+| Cycle de vie         | Statut de chaque branche dans l'arbre (en cours, fusionnée, abandonnée) ; une branche fusionnée ou supprimée reste sur la carte sous forme de fiche légère (nom, parent, dates, dernier commit) |
+| Versions d'un fichier| Historique d'un seul fichier, restauration d'un seul fichier à une version donnée, barre de temps pour faire défiler les versions |
+| Trouver la cause     | « Chercher le commit qui a cassé » : recherche par dichotomie (`git bisect`) visuelle, manuelle (« ça marche ? oui / non ») ou automatique (lancement des tests à chaque étape) |
+| Merge                | Aperçu du merge sans rien toucher (`git merge-tree`), merge annulable depuis le menu, explication des conflits, résolution automatique des faux conflits (espaces, fins de ligne), proposition de lancer la compilation ou les tests après le merge |
+| Assemblage de versions | Combiner des versions de fonctionnalités qui n'ont jamais coexisté (ex. F1 v2 + F2 v3) sur une **branche d'essai**, avec aperçu ; les branches d'origine ne sont jamais touchées |
+| Diffs                | Différences entre deux versions d'une branche ou d'un fichier |
+| Rebase               | Rebase annulable |
+
+### V3 — IA
+
+- Messages de commit générés à partir des changements
+- « Explique-moi » : ce qui s'est passé, une erreur Git, un conflit, en langage simple
+- Aide à la résolution des conflits
+- **Assemblage intelligent** : quand des versions combinées ne compilent pas ou ne
+  passent pas les tests (conflit sémantique), l'IA propose une correction et
+  l'explique. Tout reste sur la branche d'essai ; rien n'est garanti, mais tout
+  est vérifié et réversible.

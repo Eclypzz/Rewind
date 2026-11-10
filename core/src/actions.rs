@@ -81,7 +81,7 @@ impl Repo {
     ///
     /// `impl FnOnce(&Repo) -> ...` : on reçoit une *closure* (une fonction
     /// anonyme), appelée une seule fois avec le dépôt.
-    fn perform(
+    pub(crate) fn perform(
         &self,
         description: String,
         action: impl FnOnce(&Repo) -> Result<(), GitError>,

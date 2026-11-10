@@ -2,10 +2,11 @@
 //!
 //! ## Comment ça marche
 //!
-//! Un snapshot photographie trois choses, **sans toucher aux fichiers de l'utilisateur** :
+//! Un snapshot photographie quatre choses, **sans toucher aux fichiers de l'utilisateur** :
 //! 1. **HEAD** : la branche actuelle et son commit ;
-//! 2. **l'index** : ce qui est prêt à être commité ;
-//! 3. **le dossier de travail**, y compris les fichiers non suivis
+//! 2. **les branches locales** : leur nom et leur commit ;
+//! 3. **l'index** : ce qui est prêt à être commité ;
+//! 4. **le dossier de travail**, y compris les fichiers non suivis
 //!    (mais pas ceux ignorés par `.gitignore`).
 //!
 //! Tout est stocké sous forme d'objets Git ordinaires, dans un commit caché
@@ -16,8 +17,12 @@
 //! refs/rewind/snapshots/<id>
 //!   └─ commit "snapshot"  (arbre = dossier de travail, message = métadonnées)
 //!        ├─ parent 1 : commit "index"  (arbre = index)
-//!        └─ parent 2 : ancien HEAD     (s'il existe, pour qu'il ne soit jamais effacé)
+//!        ├─ parent 2 : ancien HEAD     (s'il existe)
+//!        └─ parents suivants : le commit de chaque branche locale
 //! ```
+//!
+//! Les parents servent à garder ces commits en vie : tant que le snapshot existe,
+//! Git ne peut pas effacer le travail d'une branche supprimée.
 
 use std::fs;
 use std::path::Path;
@@ -46,6 +51,11 @@ pub struct Snapshot {
     pub head_ref: Option<String>,
     /// Commit actuel, `None` si le dépôt n'avait encore aucun commit.
     pub head: Option<String>,
+    /// Branches locales : (`refs/heads/nom`, commit).
+    /// `None` pour un ancien snapshot pris avant que rewind ne les enregistre.
+    branches: Option<Vec<(String, String)>>,
+    /// Filiations notées par rewind : (branche, parent). Restaurées avec les branches.
+    parents: Vec<(String, String)>,
     index_tree: String,
     worktree_tree: String,
 }
@@ -68,6 +78,8 @@ impl Repo {
             .to_string();
 
         let worktree_tree = self.worktree_tree()?;
+        let branches = self.local_branch_refs()?;
+        let filiations = self.rewind_parents()?;
 
         // On emballe tout dans des commits cachés.
         let index_commit = self.commit_tree(&index_tree, &[], "rewind: index")?;
@@ -75,15 +87,29 @@ impl Repo {
         if let Some(head) = &head {
             parents.push(head);
         }
-        let message = format!(
+        for (_, commit) in &branches {
+            // Un même commit ne doit apparaître qu'une fois comme parent.
+            if !parents.contains(&commit.as_str()) {
+                parents.push(commit);
+            }
+        }
+
+        let mut message = format!(
             "rewind snapshot: {label}\n\n\
              head: {}\n\
              head-ref: {}\n\
              index-tree: {index_tree}\n\
-             worktree-tree: {worktree_tree}\n",
+             worktree-tree: {worktree_tree}\n\
+             branches: recorded\n",
             head.as_deref().unwrap_or("none"),
             head_ref.as_deref().unwrap_or("detached"),
         );
+        for (name, commit) in &branches {
+            message.push_str(&format!("branch: {name} {commit}\n"));
+        }
+        for (branch, parent) in &filiations {
+            message.push_str(&format!("parent: {branch} {parent}\n"));
+        }
         let snapshot_commit = self.commit_tree(&worktree_tree, &parents, &message)?;
 
         let reference = format!("{SNAPSHOT_PREFIX}{}", unique_id());
@@ -93,9 +119,25 @@ impl Repo {
             reference,
             head_ref,
             head,
+            branches: Some(branches),
+            parents: filiations,
             index_tree,
             worktree_tree,
         })
+    }
+
+    /// Branches locales : (`refs/heads/nom`, commit), triées par nom.
+    pub(crate) fn local_branch_refs(&self) -> Result<Vec<(String, String)>, GitError> {
+        let output = self.run(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+        ])?;
+        Ok(output
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(name, commit)| (name.to_string(), commit.to_string()))
+            .collect())
     }
 
     /// Relit un snapshot à partir de sa référence.
@@ -118,10 +160,24 @@ impl Repo {
 
         let head = field("head: ")?;
         let head_ref = field("head-ref: ")?;
+        // Lignes « clé: valeur1 valeur2 », par exemple « branch: refs/heads/f1 a1b2c3 ».
+        let pairs = |key: &str| -> Vec<(String, String)> {
+            message
+                .lines()
+                .filter_map(|line| line.strip_prefix(key))
+                .filter_map(|value| value.trim().split_once(' '))
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        let branches = message
+            .contains("\nbranches: recorded")
+            .then(|| pairs("branch: "));
         Ok(Snapshot {
             reference: reference.to_string(),
             head: (head != "none").then_some(head),
             head_ref: (head_ref != "detached").then_some(head_ref),
+            branches,
+            parents: pairs("parent: "),
             index_tree: field("index-tree: ")?,
             worktree_tree: field("worktree-tree: ")?,
         })
@@ -136,7 +192,22 @@ impl Repo {
         //    il servira à supprimer les fichiers qui n'existaient pas au moment du snapshot.
         let current_tree = self.worktree_tree()?;
 
-        // 1. HEAD : remettre la bonne branche sur le bon commit.
+        // 1. Branches : remettre chacune sur son commit, recréer celles qui ont été
+        //    supprimées et retirer celles qui n'existaient pas encore.
+        //    (Les branches retirées restent dans le snapshot pris juste avant.)
+        if let Some(saved) = &snapshot.branches {
+            for (name, _) in self.local_branch_refs()? {
+                if !saved.iter().any(|(saved_name, _)| *saved_name == name) {
+                    self.run(&["update-ref", "-d", &name])?;
+                }
+            }
+            for (name, commit) in saved {
+                self.run(&["update-ref", name, commit])?;
+            }
+            self.set_rewind_parents(&snapshot.parents)?;
+        }
+
+        // 2. HEAD : remettre la bonne branche sur le bon commit.
         match (&snapshot.head_ref, &snapshot.head) {
             (Some(branch), Some(commit)) => {
                 self.run(&["update-ref", branch, commit])?;
@@ -157,7 +228,7 @@ impl Repo {
             }
         }
 
-        // 2. Fichiers : on charge d'abord l'état actuel complet dans l'index, puis on passe
+        // 3. Fichiers : on charge d'abord l'état actuel complet dans l'index, puis on passe
         //    à l'arbre du snapshot avec `-u`. Git met alors à jour les fichiers modifiés et
         //    supprime ceux qui n'existaient pas encore (ils restent dans le snapshot "avant").
         //    `checkout-index` réécrit ensuite tous les fichiers, pour être sûr du résultat.
@@ -165,7 +236,7 @@ impl Repo {
         self.run(&["read-tree", "--reset", "-u", &snapshot.worktree_tree])?;
         self.run(&["checkout-index", "-a", "-f", "-q"])?;
 
-        // 3. Index : on remet ce qui était prêt à être commité, sans toucher aux fichiers.
+        // 4. Index : on remet ce qui était prêt à être commité, sans toucher aux fichiers.
         self.run(&["read-tree", &snapshot.index_tree])?;
         Ok(())
     }

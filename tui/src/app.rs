@@ -9,9 +9,12 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use rewind_core::{
-    BranchNode, FileEntry, GitError, GitHistoryEntry, JournalEntry, PushPreview, Repo, RepoStatus,
-    RestorePreview, ShadowSave, TrashEntry, Version,
+    BisectStep, BranchNode, FileEntry, GitError, GitHistoryEntry, JournalEntry, PushPreview, Repo,
+    RepoStatus, RestorePreview, ShadowSave, TrashEntry, Version,
 };
+
+/// Nombre de versions proposées comme « dernière version qui marchait ».
+const PICK_GOOD_LIMIT: usize = 100;
 
 /// L'heure actuelle en secondes Unix.
 pub fn unix_now() -> u64 {
@@ -64,6 +67,8 @@ pub enum View {
     Timeline,
     /// La carte des branches et leurs versions.
     Tree,
+    /// La recherche du commit fautif.
+    Bisect,
 }
 
 /// Les onglets de la chronologie.
@@ -104,6 +109,8 @@ pub enum MenuItem {
     Switch,
     Pull,
     Push,
+    /// Trouver le commit qui a cassé quelque chose (branche actuelle).
+    Bisect,
     Create,
     Rename,
     Delete,
@@ -117,7 +124,7 @@ impl MenuItem {
     pub fn for_branch(is_current: bool) -> Vec<MenuItem> {
         let mut items = Vec::new();
         if is_current {
-            items.extend([MenuItem::Pull, MenuItem::Push]);
+            items.extend([MenuItem::Pull, MenuItem::Push, MenuItem::Bisect]);
         } else {
             items.push(MenuItem::Switch);
         }
@@ -138,8 +145,14 @@ impl MenuItem {
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputKind {
     Commit,
-    CreateBranch { from: String },
-    RenameBranch { old: String },
+    CreateBranch {
+        from: String,
+    },
+    RenameBranch {
+        old: String,
+    },
+    /// Commande de test pour la recherche automatique du commit fautif.
+    BisectCommand,
 }
 
 /// Ce que l'utilisateur est en train de faire.
@@ -192,6 +205,11 @@ pub enum Mode {
     },
     /// Menu d'une ombre de la corbeille.
     TrashMenu { entry: TrashEntry, selected: usize },
+    /// Choix de la dernière version qui marchait, avant la recherche du commit fautif.
+    PickGood {
+        versions: Vec<Version>,
+        selected: usize,
+    },
 }
 
 /// Entrées du menu d'une ligne de l'historique Git.
@@ -213,13 +231,16 @@ pub const TRASH_MENU: [&str; 3] = [
     "★  Garder cette ombre au-delà de 7 jours",
 ];
 
-/// Opération réseau en attente. Elle peut prendre plusieurs secondes : on affiche
-/// d'abord « en cours… », puis la boucle principale la lance après avoir dessiné.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Opération longue en attente (réseau, recherche automatique). Elle peut prendre
+/// plusieurs secondes : on affiche d'abord « en cours… », puis la boucle principale
+/// la lance après avoir dessiné.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkOp {
     Fetch,
     Pull,
     Push,
+    /// Recherche automatique du commit fautif avec cette commande de test.
+    BisectRun(String),
 }
 
 /// Message temporaire affiché en bas de l'écran.
@@ -263,6 +284,8 @@ pub struct App {
     pub shadows: Vec<String>,
     /// Date de la dernière sauvegarde automatique de la branche actuelle.
     pub last_save: Option<u64>,
+    /// Recherche du commit fautif : l'étape en cours, ou le résultat.
+    pub bisect: Option<BisectStep>,
     last_autosave: Option<Instant>,
     /// Ligne sélectionnée dans l'arbre.
     pub tree_selected: usize,
@@ -298,6 +321,7 @@ impl App {
             trash_selected: 0,
             shadows: Vec::new(),
             last_save: None,
+            bisect: None,
             last_autosave: None,
             tree_selected: 0,
             tree_area: Cell::new(Rect::default()),
@@ -306,6 +330,11 @@ impl App {
             last_refresh: Instant::now(),
         };
         app.refresh();
+        // Une recherche du commit fautif était en cours : on la reprend.
+        if let Ok(Some(step)) = app.repo.bisect_current() {
+            app.bisect = Some(step);
+            app.view = View::Bisect;
+        }
         app
     }
 
@@ -456,6 +485,9 @@ impl App {
             Mode::TrashMenu { entry, selected } => {
                 self.on_key_trash_menu(key.code, entry, selected)
             }
+            Mode::PickGood { versions, selected } => {
+                self.on_key_pick_good(key.code, versions, selected)
+            }
             mode @ (Mode::ConfirmUndo { .. }
             | Mode::ConfirmRewind { .. }
             | Mode::ConfirmDelete { .. }
@@ -601,6 +633,7 @@ impl App {
             NetworkOp::Fetch => "⏳ Actualisation du distant…",
             NetworkOp::Pull => "⏳ Récupération en cours…",
             NetworkOp::Push => "⏳ Envoi en cours…",
+            NetworkOp::BisectRun(_) => "⏳ Recherche automatique : rewind teste chaque version…",
         };
         self.flash = Some(Flash::Success(message.into()));
         self.pending = Some(op);
@@ -611,11 +644,17 @@ impl App {
         let Some(op) = self.pending.take() else {
             return;
         };
+        if let NetworkOp::BisectRun(command) = &op {
+            let result = self.repo.bisect_run(command);
+            self.after_bisect(result);
+            return;
+        }
         let journal_before = self.timeline.len();
         let result = match op {
             NetworkOp::Fetch => self.repo.fetch(),
             NetworkOp::Pull => self.repo.pull(),
             NetworkOp::Push => self.repo.push(),
+            NetworkOp::BisectRun(_) => unreachable!("traité juste au-dessus"),
         };
         self.refresh();
         let journaled = self.timeline.len() > journal_before;
@@ -630,6 +669,85 @@ impl App {
             }
             (Ok(description), _) => Flash::Success(format!("✓ {description}")),
         });
+    }
+
+    /// Affiche l'étape suivante de la recherche du commit fautif (ou son résultat).
+    fn after_bisect(&mut self, result: Result<BisectStep, GitError>) {
+        match result {
+            Ok(step) => {
+                self.flash = Some(match &step {
+                    BisectStep::Testing { .. } => {
+                        Flash::Success("Le dossier montre une nouvelle version à tester.".into())
+                    }
+                    BisectStep::Found(_) => Flash::Success(
+                        "✓ Coupable trouvé : tu es revenu à ton point de départ.".into(),
+                    ),
+                });
+                self.bisect = Some(step);
+                self.view = View::Bisect;
+            }
+            Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+        }
+        self.refresh();
+    }
+
+    /// Recherche du commit fautif : o / n pour répondre, a pour le mode automatique.
+    fn on_key_bisect(&mut self, code: KeyCode) {
+        match &self.bisect {
+            Some(BisectStep::Testing { .. }) => match code {
+                KeyCode::Char('o') | KeyCode::Char('y') => {
+                    let result = self.repo.bisect_mark(true);
+                    self.after_bisect(result);
+                }
+                KeyCode::Char('n') => {
+                    let result = self.repo.bisect_mark(false);
+                    self.after_bisect(result);
+                }
+                KeyCode::Char('a') => {
+                    self.mode = Mode::Input {
+                        kind: InputKind::BisectCommand,
+                        text: "cargo test".into(),
+                    }
+                }
+                KeyCode::Esc => {
+                    self.flash = Some(match self.repo.bisect_abort() {
+                        Ok(()) => Flash::Success(
+                            "Recherche abandonnée : tu es revenu à ton point de départ.".into(),
+                        ),
+                        Err(error) => Flash::Error(error.to_string()),
+                    });
+                    self.bisect = None;
+                    self.view = View::Files;
+                    self.refresh();
+                }
+                KeyCode::Char('q') => self.should_quit = true,
+                _ => {}
+            },
+            // Résultat affiché (ou rien) : n'importe quelle touche de sortie ferme la vue.
+            _ => match code {
+                KeyCode::Char('q') => self.should_quit = true,
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ') => {
+                    self.bisect = None;
+                    self.view = View::Files;
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn on_key_pick_good(&mut self, code: KeyCode, versions: Vec<Version>, selected: usize) {
+        if let Some(selected) = Self::step(selected, versions.len(), code) {
+            self.mode = Mode::PickGood { versions, selected };
+            return;
+        }
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let result = self.repo.bisect_start(&versions[selected].commit);
+                self.after_bisect(result);
+            }
+            _ => self.mode = Mode::PickGood { versions, selected },
+        }
     }
 
     /// Ouvre l'aperçu du push, ou explique pourquoi il n'y a rien à envoyer.
@@ -688,6 +806,11 @@ impl App {
     }
 
     fn on_key_normal(&mut self, code: KeyCode) {
+        // Pendant la recherche du commit fautif, seules ses touches comptent.
+        if self.view == View::Bisect {
+            self.on_key_bisect(code);
+            return;
+        }
         // Touches communes à toutes les vues.
         match code {
             KeyCode::Char('q') => {
@@ -738,6 +861,7 @@ impl App {
             View::Files => self.on_key_files(code),
             View::Timeline => self.on_key_timeline(code),
             View::Tree => self.on_key_tree(code),
+            View::Bisect => self.on_key_bisect(code),
         }
     }
 
@@ -764,7 +888,7 @@ impl App {
                     self.load_versions();
                 }
             }
-            View::Files => {}
+            View::Files | View::Bisect => {}
         }
     }
 
@@ -907,6 +1031,20 @@ impl App {
                 }
                 MenuItem::Pull => self.start_network(NetworkOp::Pull),
                 MenuItem::Push => self.ask_push(),
+                MenuItem::Bisect => match self.repo.previous_versions(PICK_GOOD_LIMIT) {
+                    Ok(versions) if !versions.is_empty() => {
+                        self.mode = Mode::PickGood {
+                            versions,
+                            selected: 0,
+                        }
+                    }
+                    Ok(_) => {
+                        self.flash = Some(Flash::Error(
+                            "Il faut au moins deux versions pour chercher un coupable.".into(),
+                        ))
+                    }
+                    Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+                },
                 MenuItem::Create => {
                     self.mode = Mode::Input {
                         kind: InputKind::CreateBranch { from: branch },
@@ -967,10 +1105,19 @@ impl App {
             KeyCode::Esc => self.flash = Some(Flash::Success("Saisie abandonnée.".into())),
             KeyCode::Enter => {
                 let value = text.trim();
+                if kind == InputKind::BisectCommand {
+                    if value.is_empty() {
+                        self.mode = Mode::Input { kind, text };
+                    } else {
+                        self.start_network(NetworkOp::BisectRun(value.to_string()));
+                    }
+                    return;
+                }
                 let result = match &kind {
                     InputKind::Commit => self.repo.commit(value),
                     InputKind::CreateBranch { from } => self.repo.create_branch(value, from),
                     InputKind::RenameBranch { old } => self.repo.rename_branch(old, value),
+                    InputKind::BisectCommand => unreachable!("traité juste au-dessus"),
                 };
                 if let (Ok(_), InputKind::CreateBranch { .. } | InputKind::RenameBranch { .. }) =
                     (&result, &kind)

@@ -409,6 +409,7 @@ impl Repo {
             ("REVERT_HEAD", "un revert"),
             ("rebase-merge", "un rebase"),
             ("rebase-apply", "un rebase"),
+            ("BISECT_LOG", "un git bisect"),
         ];
         for (file, name) in operations {
             if self.git_path(file)?.exists() {
@@ -416,6 +417,12 @@ impl Repo {
                     "Impossible pendant {name} en cours : termine-le ou annule-le d'abord."
                 )));
             }
+        }
+        // Pendant la recherche du commit fautif, le dossier montre une ancienne version.
+        if self.git_path("rewind/bisect")?.exists() {
+            return Err(GitError::Refused(
+                "Une recherche du commit fautif est en cours : termine-la ou abandonne-la.".into(),
+            ));
         }
         Ok(())
     }

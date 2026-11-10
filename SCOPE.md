@@ -150,7 +150,7 @@ Scénarios couverts par des tests automatisés :
 - **V1** ✅ : HUD, actions de base, chronologie et annulation, arbre des branches
 - **V1.5** ✅ (hors « plus tard ») : mémoire locale (branches fantômes, sauvegardes
   automatiques, corbeille)
-- **V2** : voyager dans le temps et comprendre (détail ci-dessous)
+- **V2** (en cours) : voyager dans le temps et comprendre (détail ci-dessous)
 - **V3** : IA (détail ci-dessous)
 - **V4** : interface graphique Tauri branchée sur le même `core`, avec la carte
   du projet en vrai graphique (bulles, liens courbes)
@@ -166,6 +166,15 @@ Scénarios couverts par des tests automatisés :
 | Assemblage de versions | Combiner des versions de fonctionnalités qui n'ont jamais coexisté (ex. F1 v2 + F2 v3) sur une **branche d'essai**, avec aperçu ; les branches d'origine ne sont jamais touchées |
 | Diffs                | Différences entre deux versions d'une branche ou d'un fichier |
 | Rebase               | Rebase annulable |
+
+#### État de la V2
+
+- ✅ **Trouver la cause** : recherche par dichotomie écrite dans rewind (pas `git bisect`),
+  sur les commits de la branche (premier parent). Mode manuel (o / n) ou automatique
+  (une commande : code 0 = ça marche). Exige que tout soit commité, bloque les autres
+  actions pendant la recherche, revient toujours au point de départ, et reprend après
+  une fermeture de rewind. Lancement : menu de la branche actuelle dans l'arbre.
+- ⏳ Les autres chantiers de la V2.
 
 ### V3 — IA
 

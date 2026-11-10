@@ -33,6 +33,7 @@ rewind part d'une règle simple :
 | **Tout est annulable** | `u` annule la dernière action ; l'appuyer de nouveau la rétablit |
 | **Chronologie** | Toutes les actions passées ; revenir juste avant n'importe laquelle, avec un aperçu |
 | **Récupération** | L'historique Git (reflog) traduit en français : un commit effacé par une commande tapée ailleurs est signalé « perdu » et récupérable |
+| **Trouver le commit fautif** | « Ça marche ? oui / non » : rewind cherche par dichotomie le commit qui a cassé quelque chose (100 commits ≈ 7 essais), ou le trouve seul en lançant une commande de test comme `cargo test` |
 | **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée reste 7 jours en corbeille |
 | **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune |
 | **Aperçus** | Avant chaque retour en arrière et chaque envoi : ce qui va changer, fichier par fichier |
@@ -68,7 +69,8 @@ rewind s'utilise au clavier ; la souris marche aussi dans l'arbre (clic, clic dr
 | `c` | Commit |
 | `u` | Annuler la dernière action (encore `u` : la rétablir) |
 | `t` | Chronologie ; `⇥` passe aux onglets historique Git, sauvegardes auto et corbeille |
-| `b` | Arbre des branches ; `Entrée` ou clic droit ouvre le menu d'une branche |
+| `b` | Arbre des branches ; `Entrée` ou clic droit ouvre le menu d'une branche (dont « Trouver le commit qui a cassé… » pour la branche actuelle) |
+| `o` / `n` / `a` | Pendant la recherche du commit fautif : ça marche / c'est cassé / mode automatique (`Échap` abandonne) |
 | `f` / `p` / `P` | Actualiser le distant / récupérer (pull) / envoyer (push) |
 | `q` | Quitter |
 
@@ -115,6 +117,18 @@ L'ombre vit dans `refs/rewind/shadow/<branche>`, jamais dans une vraie branche :
 elle n'encombre pas la liste des branches et ne part pas avec un push. Quand une
 branche est supprimée, son ombre passe 7 jours dans `refs/rewind/trash/`, sauf si
 on choisit de la garder.
+
+### La recherche du commit fautif
+
+On connaît une version qui marchait et la version actuelle, qui ne marche plus.
+Plutôt que d'essayer les commits un par un, rewind teste celui du milieu : selon la
+réponse, le coupable est dans la moitié plus ancienne ou plus récente. Chaque essai
+divise le nombre de suspects par deux : 100 commits demandent environ 7 essais.
+
+L'algorithme est écrit dans rewind ([`core/src/bisect.rs`](core/src/bisect.rs)) plutôt
+que délégué à `git bisect`, pour garder la main sur la sécurité : tout doit être commité
+avant de commencer, les autres actions sont bloquées pendant la recherche, et on
+revient toujours au point de départ, même après avoir fermé rewind.
 
 ### La filiation des branches
 
@@ -168,8 +182,8 @@ Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/dem
 - **V1** ✅ HUD, actions annulables, chronologie, récupération, arbre des branches, pull et push
 - **V1.5** ✅ Mémoire locale : sauvegardes automatiques du travail jamais commité
   (à venir : protection quand rewind est fermé, stockage hors du dépôt)
-- **V2** Voyager dans le temps : historique d'un fichier, recherche du commit qui a
-  cassé quelque chose (bisect visuel), merge avec aperçu, assemblage de versions
+- **V2** (en cours) Voyager dans le temps : ✅ recherche du commit qui a cassé quelque
+  chose ; à venir : historique d'un fichier, merge avec aperçu, assemblage de versions
 - **V3** IA : messages de commit, explications, aide aux conflits
 - **V4** Interface graphique, sur le même `core`
 

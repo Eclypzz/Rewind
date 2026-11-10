@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 use rewind_core::{
-    BranchNode, Change, FileEntry, PushPreview, RepoStatus, RestorePreview, TRASH_DAYS,
+    BisectStep, BranchNode, Change, FileEntry, PushPreview, RepoStatus, RestorePreview, TRASH_DAYS,
 };
 
 use crate::app::{
@@ -31,6 +31,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     match (app.view, &app.status) {
         (View::Timeline, _) => draw_timeline(frame, body, app),
         (View::Tree, _) => draw_tree(frame, body, app),
+        (View::Bisect, _) => draw_bisect(frame, body, app),
         (View::Files, Some(status)) if status.is_clean() => draw_clean(frame, body),
         (View::Files, Some(_)) => draw_files(frame, body, app),
         (View::Files, None) => frame.render_widget(
@@ -111,7 +112,142 @@ pub fn draw(frame: &mut Frame, app: &App) {
             &TRASH_MENU,
             *selected,
         ),
+        Mode::PickGood { versions, selected } => {
+            let now = unix_now();
+            let labels: Vec<String> = versions
+                .iter()
+                .map(|v| {
+                    format!(
+                        "{}  {}  ({})",
+                        v.short,
+                        v.subject,
+                        relative_time(now, v.timestamp)
+                    )
+                })
+                .collect();
+            draw_choice(
+                frame,
+                "Quelle est la dernière version qui marchait ?",
+                &labels,
+                *selected,
+            )
+        }
     }
+}
+
+/// Vue de la recherche du commit fautif : la version à tester, ou le coupable.
+fn draw_bisect(frame: &mut Frame, area: Rect, app: &App) {
+    let block = Block::bordered()
+        .title(" Recherche du commit qui a cassé quelque chose ".bold())
+        .border_type(BorderType::Thick)
+        .border_style(Style::new().fg(Color::Yellow));
+    let now = unix_now();
+    let key = |k: &str| format!(" {k} ").black().on_gray();
+
+    let text = match &app.bisect {
+        Some(BisectStep::Testing {
+            commit,
+            remaining,
+            steps_left,
+        }) => vec![
+            Line::from("Ton dossier montre maintenant cette version :"),
+            Line::from(vec![
+                format!("  {}  ", commit.short).yellow().bold(),
+                format!("« {} »", commit.subject).bold(),
+            ]),
+            Line::from(
+                format!(
+                    "  par {}, {}",
+                    commit.author,
+                    relative_time(now, commit.timestamp)
+                )
+                .dark_gray(),
+            ),
+            Line::default(),
+            Line::from(
+                "Lance ton projet et vérifie : est-ce que ça marche ?"
+                    .yellow()
+                    .bold(),
+            ),
+            Line::default(),
+            Line::from(vec![
+                key("o"),
+                " oui, ça marche    ".into(),
+                key("n"),
+                " non, c'est cassé".into(),
+            ]),
+            Line::from(vec![
+                key("a"),
+                " automatique : rewind lance une commande de test (ex. cargo test) à chaque étape"
+                    .into(),
+            ]),
+            Line::from(vec![
+                key("Échap"),
+                " abandonner et revenir à ton point de départ".into(),
+            ]),
+            Line::default(),
+            Line::from(
+                format!(
+                    "{remaining} commit{} suspect{} · encore {steps_left} essai{} au plus",
+                    plural(*remaining),
+                    plural(*remaining),
+                    plural(*steps_left)
+                )
+                .dark_gray(),
+            ),
+        ],
+        Some(BisectStep::Found(culprit)) => {
+            let mut lines = vec![
+                Line::from("Trouvé ! Le problème vient de ce commit :".green().bold()),
+                Line::from(vec![
+                    format!("  {}  ", culprit.short).yellow().bold(),
+                    format!("« {} »", culprit.subject).bold(),
+                ]),
+                Line::from(
+                    format!(
+                        "  par {}, {}",
+                        culprit.author,
+                        relative_time(now, culprit.timestamp)
+                    )
+                    .dark_gray(),
+                ),
+                Line::default(),
+                Line::from(format!(
+                    "Fichiers modifiés par ce commit ({}) :",
+                    culprit.files.len()
+                )),
+            ];
+            for (change, path) in culprit.files.iter().take(12) {
+                let color = match change {
+                    Change::Added => Color::Green,
+                    Change::Deleted => Color::Red,
+                    _ => Color::Yellow,
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {} ", change.symbol()), Style::new().fg(color)),
+                    Span::raw(path.clone()),
+                ]));
+            }
+            if culprit.files.len() > 12 {
+                lines.push(Line::from(
+                    format!("  … et {} autre(s)", culprit.files.len() - 12).dark_gray(),
+                ));
+            }
+            lines.extend([
+                Line::default(),
+                Line::from(
+                    "Tu es revenu à ton point de départ : rien n'a été modifié.".dark_gray(),
+                ),
+                Line::from(vec![key("Entrée"), " fermer".into()]),
+            ]);
+            lines
+        }
+        None => vec![Line::from("Aucune recherche en cours.")],
+    };
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        area,
+    );
 }
 
 /// Petite fenêtre de choix au centre de l'écran.
@@ -431,6 +567,7 @@ fn draw_branch_menu(
                 MenuItem::Switch => "⎇  Aller sur cette branche".to_string(),
                 MenuItem::Pull => "↓  Récupérer (pull)".to_string(),
                 MenuItem::Push => "↑  Envoyer (push)".to_string(),
+                MenuItem::Bisect => "?  Trouver le commit qui a cassé…".to_string(),
                 MenuItem::Create => format!("+  Créer une branche depuis {branch}"),
                 MenuItem::Rename => "✎  Renommer".to_string(),
                 MenuItem::Delete => "-  Supprimer (annulable)".to_string(),
@@ -824,6 +961,15 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("b", "fichiers"),
             ("q", "quitter"),
         ],
+        View::Bisect => match app.bisect {
+            Some(BisectStep::Testing { .. }) => &[
+                ("o", "ça marche"),
+                ("n", "c'est cassé"),
+                ("a", "automatique"),
+                ("Échap", "abandonner"),
+            ],
+            _ => &[("Entrée", "fermer"), ("q", "quitter")],
+        },
     };
     let mut hints = Vec::new();
     for (key, label) in shortcuts {
@@ -844,6 +990,10 @@ fn draw_input_popup(frame: &mut Frame, kind: &InputKind, text: &str) {
             (format!(" Nouvelle branche depuis {from} "), Color::Blue)
         }
         InputKind::RenameBranch { old } => (format!(" Renommer la branche {old} "), Color::Blue),
+        InputKind::BisectCommand => (
+            " Commande de test (réussit = ça marche) ".to_string(),
+            Color::Yellow,
+        ),
     };
     let area = popup_area(frame.area(), 70, 6);
     let block = Block::bordered()
@@ -1137,9 +1287,10 @@ mod tests {
         assert!(screen.contains("Fusionner…  (V2)"));
         assert!(!screen.contains("Aller sur cette branche"));
 
-        // Créer f1 depuis main (après « Récupérer » et « Envoyer »).
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Down);
+        // Créer f1 depuis main (après « Récupérer », « Envoyer » et « Trouver le commit… »).
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down);
+        }
         press(&mut app, KeyCode::Enter);
         for c in "f1".chars() {
             press(&mut app, KeyCode::Char(c));
@@ -1304,6 +1455,109 @@ mod tests {
         );
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Un projet où « Étape 3 » casse calc.txt. Renvoie le dépôt et le hash de « Calcul ».
+    fn repo_with_regression() -> (PathBuf, String) {
+        let dir = demo_repo();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "Mise en place"]);
+        let steps = [
+            ("calc.txt", "ok", "Calcul"),
+            ("journal.txt", "2", "Étape 2"),
+            ("calc.txt", "bug", "Étape 3"),
+            ("journal.txt", "4", "Étape 4"),
+            ("journal.txt", "5", "Étape 5"),
+        ];
+        let mut good = String::new();
+        for (file, content, message) in steps {
+            std::fs::write(dir.join(file), content).unwrap();
+            git(&dir, &["add", file]);
+            git(&dir, &["commit", "-q", "-m", message]);
+            if message == "Calcul" {
+                let out = Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(["rev-parse", "HEAD"])
+                    .output()
+                    .unwrap();
+                good = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            }
+        }
+        (dir, good)
+    }
+
+    #[test]
+    fn trouver_le_commit_fautif_dans_le_hud() {
+        let (dir, _) = repo_with_regression();
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+
+        // b → menu de main → « Trouver le commit qui a cassé… » (après Récupérer, Envoyer).
+        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 100, 24);
+        println!("--- Dernière version qui marchait ? ---\n{screen}");
+        assert!(screen.contains("Quelle est la dernière version qui marchait ?"));
+
+        // Les versions, de la plus récente à la plus ancienne : Étape 4, 3, 2, Calcul…
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 100, 24);
+        println!("--- Première version à tester ---\n{screen}");
+        assert!(screen.contains("est-ce que ça marche ?"));
+        assert!(screen.contains("commits suspects"));
+
+        // On répond comme un humain : on regarde le fichier.
+        while matches!(app.bisect, Some(rewind_core::BisectStep::Testing { .. })) {
+            let works = std::fs::read_to_string(dir.join("calc.txt")).unwrap() == "ok";
+            press(&mut app, KeyCode::Char(if works { 'o' } else { 'n' }));
+        }
+        let screen = render(&app, 100, 24);
+        println!("--- Coupable trouvé ---\n{screen}");
+        assert!(screen.contains("Trouvé !"));
+        assert!(screen.contains("« Étape 3 »"));
+        assert!(screen.contains("calc.txt"));
+        assert_eq!(app.repo.current_branch().as_deref(), Some("main"));
+
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.view, crate::app::View::Files);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn trouver_le_commit_fautif_automatiquement_dans_le_hud() {
+        let (dir, good) = repo_with_regression();
+        let app = App::new(Repo::discover(&dir).unwrap());
+        let result = app.repo.bisect_start(&good);
+        assert!(result.is_ok());
+        // Comme si on avait relancé rewind pendant la recherche : elle reprend.
+        let mut app2 = App::new(Repo::discover(&dir).unwrap());
+        assert_eq!(app2.view, crate::app::View::Bisect);
+        drop(app);
+
+        press(&mut app2, KeyCode::Char('a'));
+        for _ in 0.."cargo test".len() {
+            press(&mut app2, KeyCode::Backspace);
+        }
+        type_text(&mut app2, &format!("git diff --quiet {good} -- calc.txt"));
+        press(&mut app2, KeyCode::Enter);
+        assert!(render(&app2, 100, 24).contains("Recherche automatique"));
+        app2.run_pending();
+        let screen = render(&app2, 100, 24);
+        println!("--- Recherche automatique ---\n{screen}");
+        assert!(screen.contains("« Étape 3 »"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
     }
 
     #[test]

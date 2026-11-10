@@ -5,6 +5,7 @@
 //! plus tard de brancher une interface graphique sur le même code.
 
 mod actions;
+mod bisect;
 mod branches;
 mod git;
 mod journal;
@@ -15,6 +16,7 @@ mod snapshot;
 mod status;
 
 // `pub use` rend ces types accessibles directement via `rewind_core::Repo`, etc.
+pub use bisect::{BisectCulprit, BisectSession, BisectStep};
 pub use branches::{Branch, BranchNode, Version};
 pub use git::{GitError, Repo};
 pub use journal::JournalEntry;

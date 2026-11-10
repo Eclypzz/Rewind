@@ -59,14 +59,106 @@ impl Repo {
         Ok(description)
     }
 
-    /// Retire une branche supprimée de la carte (sa fiche est effacée).
+    /// Retire une branche supprimée de la carte (sa fiche est effacée). Elle est
+    /// aussi notée comme « oubliée », pour que la détection ne la fasse pas revenir.
     pub fn forget_archived(&self, name: &str) -> Result<(), GitError> {
         let records: Vec<ArchivedBranch> = self
             .read_archive()?
             .into_iter()
             .filter(|r| r.name != name)
             .collect();
-        self.write_archive(&records)
+        self.write_archive(&records)?;
+        let mut forgotten = self.read_forgotten()?;
+        if !forgotten.iter().any(|f| f == name) {
+            forgotten.push(name.to_string());
+        }
+        let path = self.git_path("rewind/branches-forgotten")?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(path, forgotten.join("\n"))?;
+        Ok(())
+    }
+
+    /// Retrouve les branches supprimées HORS de rewind (par exemple avec
+    /// `git branch -D` dans un terminal) et leur crée une fiche.
+    ///
+    /// L'indice : le reflog de HEAD garde « checkout: moving from f9 to main ».
+    /// L'entrée juste avant (plus ancienne) dit où était HEAD, donc f9, à ce moment :
+    /// c'est le dernier commit connu de f9.
+    pub(crate) fn detect_deleted_branches(&self, now: u64) -> Result<(), GitError> {
+        let Ok(reflog) = self.run(&["log", "-g", "--format=%H%x00%gs", "HEAD", "--"]) else {
+            return Ok(()); // Pas encore d'historique.
+        };
+        let entries: Vec<(&str, &str)> = reflog
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .collect();
+
+        let live: Vec<String> = self
+            .local_branch_refs()?
+            .into_iter()
+            .filter_map(|(r, _)| r.strip_prefix("refs/heads/").map(str::to_string))
+            .collect();
+        let known: Vec<String> = self.read_archive()?.into_iter().map(|r| r.name).collect();
+        let forgotten = self.read_forgotten()?;
+        let mut seen: Vec<String> = Vec::new();
+
+        for (i, (_, reason)) in entries.iter().enumerate() {
+            let Some(name) = reason
+                .strip_prefix("checkout: moving from ")
+                .and_then(|rest| rest.split_once(" to "))
+                .map(|(from, _)| from)
+            else {
+                continue;
+            };
+            // On ne garde que la mention la plus récente de chaque branche, et seulement
+            // les vraies branches disparues (pas un commit détaché, pas une branche oubliée).
+            let is_commit = name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit());
+            if is_commit
+                || seen.iter().any(|s| s == name)
+                || live.iter().any(|l| l == name)
+                || known.iter().any(|k| k == name)
+                || forgotten.iter().any(|f| f == name)
+                || self.run(&["check-ref-format", "--branch", name]).is_err()
+            {
+                seen.push(name.to_string());
+                continue;
+            }
+            seen.push(name.to_string());
+            let Some((commit, _)) = entries.get(i + 1) else {
+                continue;
+            };
+            let subject = self
+                .run(&["log", "-1", "--format=%s", commit, "--"])
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let merged = !self
+                .run(&[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "--contains",
+                    commit,
+                    "refs/heads",
+                ])?
+                .trim()
+                .is_empty();
+            self.archive(ArchivedBranch {
+                name: name.to_string(),
+                parent: None,
+                commit: commit.to_string(),
+                subject,
+                deleted_at: now,
+                merged,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn read_forgotten(&self) -> Result<Vec<String>, GitError> {
+        let content =
+            fs::read_to_string(self.git_path("rewind/branches-forgotten")?).unwrap_or_default();
+        Ok(content.lines().map(str::to_string).collect())
     }
 
     /// Prépare la fiche d'une branche avant de la supprimer.
@@ -107,8 +199,18 @@ impl Repo {
         })
     }
 
-    /// Range une fiche (en remplaçant une ancienne fiche du même nom).
+    /// Range une fiche (en remplaçant une ancienne fiche du même nom). Une branche
+    /// supprimée de nouveau n'est plus « oubliée ».
     pub(crate) fn archive(&self, record: ArchivedBranch) -> Result<(), GitError> {
+        let forgotten: Vec<String> = self
+            .read_forgotten()?
+            .into_iter()
+            .filter(|f| *f != record.name)
+            .collect();
+        let path = self.git_path("rewind/branches-forgotten")?;
+        if path.exists() {
+            fs::write(path, forgotten.join("\n"))?;
+        }
         let mut records: Vec<ArchivedBranch> = self
             .read_archive()?
             .into_iter()

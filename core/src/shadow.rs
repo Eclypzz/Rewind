@@ -181,6 +181,9 @@ impl Repo {
     /// corbeille de ce qui y est depuis plus de 7 jours (sauf les ombres gardées).
     /// `now` : l'heure actuelle en secondes Unix (paramètre, pour pouvoir le tester).
     pub fn sweep_shadows(&self, now: u64) -> Result<(), GitError> {
+        // Au passage : les branches supprimées hors de rewind restent sur la carte.
+        self.detect_deleted_branches(now)?;
+
         let branches: Vec<String> = self
             .local_branch_refs()?
             .into_iter()

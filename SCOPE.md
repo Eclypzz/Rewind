@@ -193,20 +193,18 @@ Scénarios couverts par des tests automatisés :
   résolution s'il y a des conflits).
 - ✅ **Versions d'un fichier** : historique d'un seul fichier (suit les renommages), barre
   de temps (●──●──◉), ce que chaque version a changé (diff), retour du fichier à une
-  version sans toucher aux autres (annulable). Touche `v` sur un fichier.
+  version sans toucher aux autres (annulable). Touche `v` sur un fichier ; `c` compare
+  deux versions quelconques.
 - ✅ **Cycle de vie** : « fusionnée dans <parent> » dans l'arbre (fusion en avance rapide
   comprise) ; une branche supprimée reste sur la carte en fantôme (fusionnée ou
-  abandonnée), avec recréation ou retrait de la carte.
+  abandonnée), avec recréation ou retrait de la carte. Une branche supprimée hors de
+  rewind (`git branch -D`) est retrouvée grâce au reflog de HEAD.
 - ✅ **Assemblage de versions** : « F1 v2 + F2 v3 » sur une branche d'essai rattachée à F1,
   avec aperçu ; branches d'origine intactes ; annulable d'un coup ; conflits → résolution.
 - ✅ **Rebase annulable** : aperçu (commits rejoués, conflits probables, commits déjà
   envoyés) ; un rebase qui s'arrêterait sur un conflit est refusé sans rien toucher.
 
 **Limites assumées de la V2** :
-- Diffs : on voit ce que chaque version d'un fichier a changé par rapport à la précédente ;
-  comparer deux versions quelconques n'est pas encore proposé.
-- La branche fusionnée « disparue » n'est détectée que si elle est supprimée avec rewind
-  (une suppression faite ailleurs envoie seulement son ombre en corbeille).
 - Recherche du commit fautif : sur les commits « principaux » de la branche (premier parent).
 - Rebase : pas de résolution de conflits commit par commit (une fusion est proposée).
 - Assemblage : Git combine le texte ; la vérification que tout fonctionne ensemble est

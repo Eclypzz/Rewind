@@ -97,6 +97,39 @@ fn retirer_une_branche_de_la_carte() {
 }
 
 #[test]
+fn une_branche_supprimee_hors_de_rewind_devient_un_fantome() {
+    let dir = repo_with_commit("cyclehors");
+    let repo = Repo::discover(&dir).unwrap();
+    // Tout se passe dans un terminal, sans rewind.
+    git(&dir, &["switch", "-q", "-c", "f9"]);
+    commit_file(&dir, "f9.txt", "x", "Travail de f9");
+    let f9_tip = head(&dir);
+    git(&dir, &["switch", "-q", "main"]);
+    git(&dir, &["branch", "-q", "-D", "f9"]);
+
+    // rewind la retrouve lors de son rangement périodique.
+    repo.sweep_shadows(1_800_000_000).unwrap();
+    let ghost = repo
+        .archived_branches()
+        .unwrap()
+        .into_iter()
+        .find(|g| g.name == "f9")
+        .expect("f9 doit réapparaître sur la carte");
+    assert_eq!(ghost.commit, f9_tip, "avec son dernier commit");
+    assert!(!ghost.merged, "son travail n'est nulle part : abandonnée");
+
+    // Retirée de la carte : elle ne revient pas au rangement suivant.
+    repo.forget_archived("f9").unwrap();
+    repo.sweep_shadows(1_800_000_100).unwrap();
+    assert!(!repo
+        .archived_branches()
+        .unwrap()
+        .iter()
+        .any(|g| g.name == "f9"));
+    cleanup(dir);
+}
+
+#[test]
 fn annuler_une_suppression_ne_laisse_pas_de_fantome_en_double() {
     let (dir, repo) = repo_with_features("cycleannuler");
     repo.delete_branch("f2").unwrap();

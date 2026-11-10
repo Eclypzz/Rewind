@@ -337,15 +337,7 @@ impl Repo {
 
     /// Lance la commande de test dans le dossier du dépôt ; vrai si elle réussit.
     fn run_check(&self, command: &str) -> Result<bool, GitError> {
-        let mut shell = if cfg!(windows) {
-            let mut c = Command::new("cmd");
-            c.args(["/C", command]);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.args(["-c", command]);
-            c
-        };
+        let mut shell = shell_command(command);
         // Sa sortie est masquée : elle abîmerait l'affichage du HUD.
         let status = shell
             .current_dir(self.root())
@@ -407,6 +399,26 @@ impl Repo {
             files,
         })
     }
+}
+
+/// Prépare une commande tapée par l'utilisateur, à lancer par le shell du système.
+///
+/// `#[cfg(windows)]` : ce code n'est compilé que sous Windows. Là, Rust protège
+/// normalement les guillemets d'un argument avec `\"`, ce que `cmd.exe` ne comprend
+/// pas : `raw_arg` lui transmet la commande telle quelle.
+#[cfg(windows)]
+fn shell_command(command: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("cmd");
+    cmd.arg("/C").raw_arg(command);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn shell_command(command: &str) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", command]);
+    cmd
 }
 
 #[cfg(test)]

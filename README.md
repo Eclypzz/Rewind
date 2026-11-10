@@ -56,7 +56,23 @@ Puis, dans n'importe quel dépôt Git :
 rewind
 ```
 
-Ou sans installer, depuis le dossier du projet : `cargo run -p rewind -- <dossier du dépôt>`.
+Lancé hors d'un dépôt, rewind propose les **dépôts ouverts récemment**, ou d'en taper
+le chemin. Dans rewind, `o` ramène à cet écran pour changer de projet.
+
+### Essayer sans risque : le bac à sable
+
+```bash
+rewind --bac-a-sable
+```
+
+rewind crée un faux projet (une petite boutique en ligne) dans le dossier temporaire
+et s'ouvre dessus. Il contient une situation à essayer pour chaque fonctionnalité :
+du travail en cours, des branches à fusionner (dont une en conflit), un commit qui
+casse le calcul du panier, et un commit « perdu » à retrouver. Son `LISEZ-MOI.md`
+guide pas à pas.
+
+Sans installer, depuis le dossier de rewind : `cargo run -p rewind -- <dossier>` ou
+`cargo run -p rewind -- --bac-a-sable`.
 
 ## Utilisation
 
@@ -73,6 +89,7 @@ rewind s'utilise au clavier ; la souris marche aussi dans l'arbre (clic, clic dr
 | `b` | Arbre des branches ; `Entrée` ou clic droit ouvre le menu d'une branche (dont « Trouver le commit qui a cassé… » pour la branche actuelle) |
 | `o` / `n` / `a` | Pendant la recherche du commit fautif : ça marche / c'est cassé / mode automatique (`Échap` abandonne) |
 | `f` / `p` / `P` | Actualiser le distant / récupérer (pull) / envoyer (push) |
+| `o` | Ouvrir un autre dépôt (récents, bac à sable, ou un chemin) |
 | `q` | Quitter |
 
 ## Comment ça marche

@@ -1,8 +1,16 @@
-//! Point d'entrée de rewind : `rewind [dossier]`.
+//! Point d'entrée de rewind.
+//!
+//! ```text
+//! rewind                 le dépôt du dossier courant (sinon, l'écran de choix)
+//! rewind <dossier>       le dépôt de ce dossier
+//! rewind --bac-a-sable   un faux projet pour tout essayer sans risque
+//! rewind --aide          l'aide
+//! ```
 
 mod app;
 #[cfg(test)]
 mod demo;
+mod picker;
 mod ui;
 
 use std::env;
@@ -16,33 +24,58 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::DefaultTerminal;
-use rewind_core::Repo;
+use rewind_core::{GitError, RecentRepos, Repo};
 
-use crate::app::App;
+use crate::app::{App, Flash};
+use crate::picker::Picker;
+
+const AIDE: &str = "rewind : un HUD Git où chaque action est annulable.
+
+Utilisation :
+  rewind                 ouvre le dépôt du dossier courant (sinon, propose les récents)
+  rewind <dossier>       ouvre le dépôt de ce dossier
+  rewind --bac-a-sable   crée un faux projet pour tout essayer sans risque
+  rewind --aide          affiche cette aide
+
+Dans rewind : o pour ouvrir un autre dépôt, q pour quitter.";
+
+/// Le premier écran : un dépôt à ouvrir directement, ou l'écran de choix.
+enum Start {
+    Repo(Repo, Option<String>),
+    Picker(Option<String>),
+}
 
 fn main() -> ExitCode {
-    // Dossier passé en argument, sinon le dossier courant.
-    let start = match env::args().nth(1) {
-        Some(path) => PathBuf::from(path),
-        None => match env::current_dir() {
-            Ok(dir) => dir,
-            Err(e) => {
-                eprintln!("rewind : impossible de lire le dossier courant ({e})");
+    let argument = env::args().nth(1);
+    let start = match argument.as_deref() {
+        Some("--aide" | "--help" | "-h") => {
+            println!("{AIDE}");
+            return ExitCode::SUCCESS;
+        }
+        Some("--bac-a-sable") => match picker::open_sandbox() {
+            Ok((repo, message)) => Start::Repo(repo, message),
+            Err(error) => {
+                eprintln!("rewind : impossible de créer le bac à sable ({error})");
                 return ExitCode::FAILURE;
             }
         },
-    };
-
-    // On vérifie le dépôt AVANT d'ouvrir l'interface, pour afficher une erreur lisible.
-    let repo = match Repo::discover(&start) {
-        Ok(repo) => repo,
-        Err(e) => {
-            eprintln!("rewind : {e}");
-            return ExitCode::FAILURE;
+        other => {
+            let folder = match other {
+                Some(path) => PathBuf::from(path),
+                None => env::current_dir().unwrap_or_default(),
+            };
+            match Repo::discover(&folder) {
+                Ok(repo) => Start::Repo(repo, None),
+                // Git absent : rien à faire sans lui.
+                Err(GitError::GitNotFound) => {
+                    eprintln!("rewind : {}", GitError::GitNotFound);
+                    return ExitCode::FAILURE;
+                }
+                // Pas un dépôt : on propose l'écran de choix, avec l'explication.
+                Err(error) => Start::Picker(Some(error.to_string())),
+            }
         }
     };
-
-    let mut app = App::new(repo);
 
     // `ratatui::init()` passe le terminal en mode plein écran ;
     // `restore()` le remet dans son état normal, même si l'application a échoué.
@@ -50,7 +83,7 @@ fn main() -> ExitCode {
     // On demande aussi au terminal de nous envoyer la souris (clics, molette).
     // Si le terminal ne le permet pas, rewind reste utilisable au clavier.
     let _ = execute!(stdout(), EnableMouseCapture);
-    let result = run(&mut terminal, &mut app);
+    let result = session(&mut terminal, start);
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
 
@@ -63,11 +96,44 @@ fn main() -> ExitCode {
     }
 }
 
+/// Enchaîne les dépôts : choix (si besoin), travail, et retour au choix avec `o`.
+fn session(terminal: &mut DefaultTerminal, start: Start) -> std::io::Result<()> {
+    let mut recents = RecentRepos::default_dir().map(|dir| RecentRepos::load(&dir));
+    let mut next = start;
+    loop {
+        let (repo, message) = match next {
+            Start::Repo(repo, message) => (repo, message),
+            Start::Picker(message) => {
+                let list = recents.as_ref().map(|r| r.list()).unwrap_or_default();
+                match picker::run(terminal, Picker::new(list, message))? {
+                    Some(opened) => opened,
+                    None => return Ok(()),
+                }
+            }
+        };
+
+        // On retient le dépôt (une erreur ici n'empêche pas de travailler).
+        if let Some(recents) = &mut recents {
+            let _ = recents.remember(repo.root());
+        }
+
+        let mut app = App::new(repo);
+        if let Some(message) = message {
+            app.flash = Some(Flash::Success(message));
+        }
+        run(terminal, &mut app)?;
+        if !app.open_other {
+            return Ok(());
+        }
+        next = Start::Picker(None);
+    }
+}
+
 /// Boucle principale : dessiner, lire le clavier, recommencer.
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
     while !app.should_quit {
         terminal.draw(|frame| ui::draw(frame, app))?;
-        // Une opération réseau demandée : l'écran affiche déjà « en cours… », on la lance.
+        // Une opération longue demandée : l'écran affiche déjà « en cours… », on la lance.
         if app.pending.is_some() {
             app.run_pending();
             continue;

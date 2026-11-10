@@ -1056,6 +1056,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("P", "envoyer"),
             ("b", "arbre"),
             ("t", "chronologie"),
+            ("o", "autre dépôt"),
             ("q", "quitter"),
         ],
         View::Timeline => &[

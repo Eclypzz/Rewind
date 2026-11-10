@@ -293,6 +293,8 @@ pub struct App {
     /// Opération réseau à lancer au prochain tour de boucle.
     pub pending: Option<NetworkOp>,
     pub should_quit: bool,
+    /// Vrai si l'utilisateur veut ouvrir un autre dépôt (touche `o`) en quittant celui-ci.
+    pub open_other: bool,
     last_refresh: Instant,
 }
 
@@ -325,6 +327,7 @@ impl App {
             tree_area: Cell::new(Rect::default()),
             pending: None,
             should_quit: false,
+            open_other: false,
             last_refresh: Instant::now(),
         };
         app.refresh();
@@ -813,6 +816,12 @@ impl App {
         // Touches communes à toutes les vues.
         match code {
             KeyCode::Char('q') => {
+                self.should_quit = true;
+                return;
+            }
+            KeyCode::Char('o') => {
+                // Retour à l'écran de choix du dépôt (géré par la boucle de `main.rs`).
+                self.open_other = true;
                 self.should_quit = true;
                 return;
             }

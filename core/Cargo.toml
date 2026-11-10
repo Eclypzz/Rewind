@@ -1,0 +1,9 @@
+[package]
+name = "rewind-core"
+description = "Logique Git de rewind : lecture du dépôt, snapshots, annulation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Aucune dépendance externe pour l'instant : on n'utilise que la bibliothèque standard.
+[dependencies]

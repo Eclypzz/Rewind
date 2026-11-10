@@ -1,0 +1,11 @@
+[package]
+name = "rewind"
+description = "Un HUD Git dans le terminal, où chaque action peut être annulée"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rewind-core = { path = "../core" }
+# Ratatui : bibliothèque d'interfaces dans le terminal (inclut crossterm pour le clavier).
+ratatui = "0.29"

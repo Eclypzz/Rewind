@@ -1,0 +1,12 @@
+//! # rewind-core
+//!
+//! Toute la logique Git de rewind, sans aucun affichage.
+//! L'interface (le crate `tui`) ne fait qu'appeler ce module : ça permettra
+//! plus tard de brancher une interface graphique sur le même code.
+
+mod git;
+mod status;
+
+// `pub use` rend ces types accessibles directement via `rewind_core::Repo`, etc.
+pub use git::{GitError, Repo};
+pub use status::{BranchInfo, Change, EntryKind, FileEntry, RepoStatus};

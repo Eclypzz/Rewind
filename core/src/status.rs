@@ -203,7 +203,11 @@ fn parse_header(header: &str, branch: &mut BranchInfo) -> Result<(), GitError> {
         }
         "branch.head" => {
             branch.detached = value == "(detached)";
-            branch.head = if branch.detached { String::new() } else { value.to_string() };
+            branch.head = if branch.detached {
+                String::new()
+            } else {
+                value.to_string()
+            };
         }
         "branch.upstream" => branch.upstream = Some(value.to_string()),
         "branch.ab" => {
@@ -293,7 +297,11 @@ mod tests {
         let unstaged: Vec<_> = status.unstaged().map(|f| f.path.as_str()).collect();
         assert_eq!(unstaged, ["modifié avec espace.rs"]);
 
-        let renamed = status.files.iter().find(|f| f.path == "nouveau.rs").unwrap();
+        let renamed = status
+            .files
+            .iter()
+            .find(|f| f.path == "nouveau.rs")
+            .unwrap();
         assert_eq!(renamed.orig_path.as_deref(), Some("ancien.rs"));
         assert_eq!(renamed.index, Some(Change::Renamed));
 

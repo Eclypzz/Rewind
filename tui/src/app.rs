@@ -189,7 +189,9 @@ impl App {
             KeyCode::Char('u') => {
                 match self.last_action() {
                     Some(description) => {
-                        self.mode = Mode::ConfirmUndo { description: description.to_string() }
+                        self.mode = Mode::ConfirmUndo {
+                            description: description.to_string(),
+                        }
                     }
                     None => {
                         self.flash = Some(Flash::Error("Rien à annuler pour l'instant.".into()))
@@ -223,10 +225,13 @@ impl App {
             KeyCode::Char('c') => {
                 if self.files(Panel::Staged).is_empty() {
                     self.flash = Some(Flash::Error(
-                        "Rien n'est prêt à commit : indexe d'abord des fichiers (espace ou a).".into(),
+                        "Rien n'est prêt à commit : indexe d'abord des fichiers (espace ou a)."
+                            .into(),
                     ));
                 } else {
-                    self.mode = Mode::Commit { message: String::new() };
+                    self.mode = Mode::Commit {
+                        message: String::new(),
+                    };
                 }
             }
             _ => {}

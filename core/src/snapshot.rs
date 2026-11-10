@@ -102,7 +102,11 @@ impl Repo {
     pub fn load_snapshot(&self, reference: &str) -> Result<Snapshot, GitError> {
         let message = self
             .run(&["log", "-1", "--format=%B", reference, "--"])
-            .map_err(|_| GitError::Refused(format!("Le point de sauvegarde {reference} est introuvable.")))?;
+            .map_err(|_| {
+                GitError::Refused(format!(
+                    "Le point de sauvegarde {reference} est introuvable."
+                ))
+            })?;
 
         let field = |key: &str| -> Result<String, GitError> {
             message
@@ -182,19 +186,39 @@ impl Repo {
         let commit = if current_head == snapshot.head {
             None
         } else {
-            Some((self.describe_commit(&current_head), self.describe_commit(&snapshot.head)))
+            Some((
+                self.describe_commit(&current_head),
+                self.describe_commit(&snapshot.head),
+            ))
         };
 
         let current_branch = self.head_ref();
-        let branch = (current_branch != snapshot.head_ref)
-            .then(|| (branch_name(&current_branch), branch_name(&snapshot.head_ref)));
+        let branch = (current_branch != snapshot.head_ref).then(|| {
+            (
+                branch_name(&current_branch),
+                branch_name(&snapshot.head_ref),
+            )
+        });
 
-        Ok(RestorePreview { branch, commit, changes, staging })
+        Ok(RestorePreview {
+            branch,
+            commit,
+            changes,
+            staging,
+        })
     }
 
     /// Liste les fichiers qui diffèrent entre deux arbres Git.
     fn diff_trees(&self, from: &str, to: &str) -> Result<Vec<(Change, String)>, GitError> {
-        let output = self.run(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to])?;
+        let output = self.run(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--name-status",
+            from,
+            to,
+        ])?;
 
         // Format : "M\0chemin\0A\0chemin\0..." → on lit les champs deux par deux.
         let mut changes = Vec::new();

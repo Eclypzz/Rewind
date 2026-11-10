@@ -12,7 +12,10 @@ use rewind_core::{FileEntry, Repo};
 
 /// Crée un dossier temporaire unique.
 pub fn temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!(
         "rewind-test-{label}-{}-{nanos}",
         std::process::id()
@@ -23,7 +26,12 @@ pub fn temp_dir(label: &str) -> PathBuf {
 
 /// Lance une commande Git de préparation et renvoie sa sortie.
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "git {args:?} a échoué : {}",

@@ -23,8 +23,16 @@ fn annuler_un_commit() {
 
     let description = repo.undo_last().unwrap();
     assert_eq!(description, "Annuler : Commit « Ajout de b »");
-    assert_eq!(head(&dir), initial, "la branche est revenue au commit initial");
-    assert_eq!(repo.status().unwrap(), before, "b.txt est de nouveau prêt à commit");
+    assert_eq!(
+        head(&dir),
+        initial,
+        "la branche est revenue au commit initial"
+    );
+    assert_eq!(
+        repo.status().unwrap(),
+        before,
+        "b.txt est de nouveau prêt à commit"
+    );
     assert_eq!(read(&dir, "b.txt"), "nouveau");
     cleanup(dir);
 }
@@ -41,7 +49,11 @@ fn annuler_un_ajout_a_l_index() {
     repo.undo_last().unwrap();
     let a = entry(&repo, "a.txt");
     assert_eq!(a.index, None, "a.txt n'est plus indexé");
-    assert_eq!(a.worktree, Some(Change::Modified), "mais la modification est gardée");
+    assert_eq!(
+        a.worktree,
+        Some(Change::Modified),
+        "mais la modification est gardée"
+    );
     assert_eq!(read(&dir, "a.txt"), "v2");
     cleanup(dir);
 }
@@ -58,7 +70,11 @@ fn annuler_deux_fois_retablit() {
     assert_ne!(repo.status().unwrap(), staged);
 
     repo.undo_last().unwrap();
-    assert_eq!(repo.status().unwrap(), staged, "la deuxième annulation rétablit");
+    assert_eq!(
+        repo.status().unwrap(),
+        staged,
+        "la deuxième annulation rétablit"
+    );
     cleanup(dir);
 }
 
@@ -74,17 +90,26 @@ fn recuperer_un_travail_efface() {
     let before = repo.status().unwrap();
 
     let snapshot = repo.snapshot("test").unwrap();
-    assert_eq!(repo.status().unwrap(), before, "le snapshot ne touche à rien");
+    assert_eq!(
+        repo.status().unwrap(),
+        before,
+        "le snapshot ne touche à rien"
+    );
 
     // La catastrophe, faite hors de rewind.
     git(&dir, &["reset", "-q", "--hard"]);
     fs::remove_file(dir.join("notes.txt")).unwrap();
     assert_eq!(read(&dir, "a.txt"), "v1");
 
-    repo.restore(&repo.load_snapshot(&snapshot.reference).unwrap()).unwrap();
+    repo.restore(&repo.load_snapshot(&snapshot.reference).unwrap())
+        .unwrap();
     assert_eq!(read(&dir, "a.txt"), "v2 non commitée");
     assert_eq!(read(&dir, "notes.txt"), "fichier jamais commité");
-    assert_eq!(repo.status().unwrap(), before, "index et fichiers sont revenus");
+    assert_eq!(
+        repo.status().unwrap(),
+        before,
+        "index et fichiers sont revenus"
+    );
     cleanup(dir);
 }
 
@@ -144,7 +169,11 @@ fn revenir_a_un_point_de_la_chronologie() {
     assert!(preview.commit.is_some(), "le commit va changer");
     assert!(preview.branch.is_none(), "la branche reste main");
     assert!(preview.changes.contains(&(Change::Deleted, "c.txt".into())));
-    assert_eq!(read(&dir, "c.txt"), "créé plus tard", "l'aperçu ne touche à rien");
+    assert_eq!(
+        read(&dir, "c.txt"),
+        "créé plus tard",
+        "l'aperçu ne touche à rien"
+    );
 
     let description = repo.rewind_to(&journal[1]).unwrap();
     assert_eq!(description, "Revenir avant : Commit « Commit 1 »");
@@ -168,7 +197,9 @@ fn l_apercu_signale_un_changement_d_index() {
     repo.stage(&entry(&repo, "a.txt")).unwrap();
 
     let last = repo.last_action().unwrap().unwrap();
-    let preview = repo.preview_restore(&repo.load_snapshot(&last.snapshot).unwrap()).unwrap();
+    let preview = repo
+        .preview_restore(&repo.load_snapshot(&last.snapshot).unwrap())
+        .unwrap();
     assert!(preview.changes.is_empty(), "les fichiers ne changent pas");
     assert_eq!(preview.staging, ["a.txt"]);
     assert!(!preview.is_empty());

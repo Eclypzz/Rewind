@@ -39,9 +39,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Mode::Normal => {}
         Mode::Commit { message } => draw_commit_popup(frame, message),
         Mode::ConfirmUndo { description } => draw_undo_popup(frame, description),
-        Mode::ConfirmRewind { entry, steps, preview } => {
-            draw_rewind_popup(frame, &entry.description, *steps, preview)
-        }
+        Mode::ConfirmRewind {
+            entry,
+            steps,
+            preview,
+        } => draw_rewind_popup(frame, &entry.description, *steps, preview),
     }
 }
 
@@ -68,7 +70,11 @@ fn draw_timeline(frame: &mut Frame, area: Rect, app: &App) {
         .iter()
         .enumerate()
         .map(|(i, entry)| {
-            let marker = if i == 0 { "● ".magenta() } else { "│ ".dark_gray() };
+            let marker = if i == 0 {
+                "● ".magenta()
+            } else {
+                "│ ".dark_gray()
+            };
             ListItem::new(Line::from(vec![
                 marker,
                 format!("{:<14}", relative_time(now, entry.timestamp)).dark_gray(),
@@ -131,8 +137,16 @@ fn branch_line(status: &RepoStatus) -> Line<'static> {
     let mut spans = vec![Span::raw("Branche : ")];
 
     if branch.detached {
-        let short = branch.oid.as_deref().map(|o| &o[..o.len().min(7)]).unwrap_or("?");
-        spans.push(format!("aucune (HEAD détachée sur {short})").yellow().bold());
+        let short = branch
+            .oid
+            .as_deref()
+            .map(|o| &o[..o.len().min(7)])
+            .unwrap_or("?");
+        spans.push(
+            format!("aucune (HEAD détachée sur {short})")
+                .yellow()
+                .bold(),
+        );
     } else {
         spans.push(branch.head.clone().green().bold());
     }
@@ -143,7 +157,11 @@ fn branch_line(status: &RepoStatus) -> Line<'static> {
 
     let conflicts = status.conflicts().count();
     if conflicts > 0 {
-        spans.push(format!("   ⚠ {conflicts} fichier(s) en conflit").red().bold());
+        spans.push(
+            format!("   ⚠ {conflicts} fichier(s) en conflit")
+                .red()
+                .bold(),
+        );
     }
     Line::from(spans)
 }
@@ -154,7 +172,11 @@ fn remote_line(status: &RepoStatus) -> Line<'static> {
         return Line::from("Distant : aucune branche distante suivie".dark_gray());
     };
 
-    let mut spans = vec![Span::raw("Distant : "), upstream.clone().cyan(), Span::raw("   ")];
+    let mut spans = vec![
+        Span::raw("Distant : "),
+        upstream.clone().cyan(),
+        Span::raw("   "),
+    ];
     if branch.ahead == 0 && branch.behind == 0 {
         spans.push("✓ à jour".green());
     }
@@ -175,7 +197,9 @@ fn draw_clean(frame: &mut Frame, area: Rect) {
         Line::from("Tout ton travail est enregistré dans un commit.").centered(),
     ];
     frame.render_widget(
-        Paragraph::new(text).wrap(Wrap { trim: true }).block(Block::bordered()),
+        Paragraph::new(text)
+            .wrap(Wrap { trim: true })
+            .block(Block::bordered()),
         area,
     );
 }
@@ -209,7 +233,14 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App) {
 
         let focused = panel == app.focus;
         let selected = app.selected[panel as usize];
-        render_panel(frame, area, title, color, items, focused.then_some(selected));
+        render_panel(
+            frame,
+            area,
+            title,
+            color,
+            items,
+            focused.then_some(selected),
+        );
     }
 }
 
@@ -229,7 +260,10 @@ fn change_item(file: &FileEntry, change: Option<Change>) -> ListItem<'static> {
     ListItem::new(Line::from(vec![
         Span::styled(format!("{} ", change.symbol()), Style::new().fg(color)),
         Span::raw(path),
-        Span::styled(format!("  {}", change.label()), Style::new().fg(Color::DarkGray)),
+        Span::styled(
+            format!("  {}", change.label()),
+            Style::new().fg(Color::DarkGray),
+        ),
     ]))
 }
 
@@ -251,9 +285,16 @@ fn render_panel(
         Style::new().fg(color)
     };
     let block = Block::bordered()
-        .title(Span::styled(title, Style::new().fg(color).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(
+            title,
+            Style::new().fg(color).add_modifier(Modifier::BOLD),
+        ))
         .border_style(border)
-        .border_type(if focused { BorderType::Thick } else { BorderType::Plain });
+        .border_type(if focused {
+            BorderType::Thick
+        } else {
+            BorderType::Plain
+        });
 
     let list = List::new(items)
         .block(block)
@@ -309,7 +350,10 @@ fn draw_commit_popup(frame: &mut Frame, message: &str) {
         Line::from("Entrée valider · Échap abandonner".dark_gray()),
     ];
     frame.render_widget(Clear, area);
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        area,
+    );
 }
 
 fn draw_undo_popup(frame: &mut Frame, description: &str) {
@@ -323,10 +367,122 @@ fn draw_undo_popup(frame: &mut Frame, description: &str) {
         Line::default(),
         Line::from("L'état actuel est sauvegardé avant : appuie de nouveau sur u pour rétablir."),
         Line::default(),
-        Line::from(vec![" o ".black().on_gray(), " oui   ".into(), " n ".black().on_gray(), " non".into()]),
+        Line::from(vec![
+            " o ".black().on_gray(),
+            " oui   ".into(),
+            " n ".black().on_gray(),
+            " non".into(),
+        ]),
     ];
     frame.render_widget(Clear, area);
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).block(block), area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: true }).block(block),
+        area,
+    );
+}
+
+/// Nombre maximum de fichiers listés dans l'aperçu.
+const PREVIEW_MAX_FILES: usize = 8;
+
+fn draw_rewind_popup(frame: &mut Frame, description: &str, steps: usize, preview: &RestorePreview) {
+    let mut text = vec![
+        Line::from("Revenir à l'état juste avant :"),
+        Line::from(vec!["→ ".magenta(), description.to_string().bold()]),
+        Line::from(
+            format!(
+                "{steps} action{} ser{} défaite{}.",
+                plural(steps),
+                if steps > 1 { "ont" } else { "a" },
+                plural(steps)
+            )
+            .dark_gray(),
+        ),
+        Line::default(),
+    ];
+
+    if preview.is_empty() {
+        text.push(Line::from(
+            "Aucun changement : tu es déjà dans cet état.".green(),
+        ));
+    } else {
+        text.push(Line::from("Ce qui va changer :".bold()));
+        if let Some((from, to)) = &preview.branch {
+            text.push(Line::from(format!("  Branche : {from} → {to}")));
+        }
+        if let Some((from, to)) = &preview.commit {
+            text.push(Line::from(format!("  Commit  : {from}")));
+            text.push(Line::from(format!("         → {to}")));
+        }
+        for (change, path) in preview.changes.iter().take(PREVIEW_MAX_FILES) {
+            let (symbol, label, color) = match change {
+                Change::Added => ("+", "sera recréé", Color::Green),
+                Change::Deleted => ("-", "sera supprimé", Color::Red),
+                _ => ("~", "sera modifié", Color::Yellow),
+            };
+            text.push(Line::from(vec![
+                Span::styled(format!("  {symbol} "), Style::new().fg(color)),
+                Span::raw(path.clone()),
+                Span::styled(format!("  {label}"), Style::new().fg(Color::DarkGray)),
+            ]));
+        }
+        if preview.changes.len() > PREVIEW_MAX_FILES {
+            text.push(Line::from(
+                format!(
+                    "  … et {} autre(s) fichier(s)",
+                    preview.changes.len() - PREVIEW_MAX_FILES
+                )
+                .dark_gray(),
+            ));
+        }
+        if !preview.staging.is_empty() {
+            text.push(Line::from(format!(
+                "  Prêts à commit : {} fichier(s) changeront d'état",
+                preview.staging.len()
+            )));
+        }
+    }
+
+    text.push(Line::default());
+    text.push(Line::from(
+        "L'état actuel est sauvegardé avant : u pour rétablir.".dark_gray(),
+    ));
+    text.push(Line::from(vec![
+        " o ".black().on_gray(),
+        " oui   ".into(),
+        " n ".black().on_gray(),
+        " non".into(),
+    ]));
+
+    let height = text.len() as u16 + 2;
+    let area = popup_area(frame.area(), 76, height);
+    let block = Block::bordered()
+        .title(" Revenir en arrière ? ".bold())
+        .border_style(Style::new().fg(Color::Magenta));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        area,
+    );
+}
+
+fn plural(count: usize) -> &'static str {
+    if count > 1 {
+        "s"
+    } else {
+        ""
+    }
+}
+
+/// Rectangle centré de taille donnée (réduit si l'écran est plus petit).
+fn popup_area(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
 }
 
 #[cfg(test)]
@@ -344,7 +500,13 @@ mod tests {
     use crate::app::App;
 
     fn git(dir: &Path, args: &[&str]) {
-        let ok = Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success();
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
         assert!(ok, "git {args:?}");
     }
 
@@ -422,7 +584,10 @@ mod tests {
         press(&mut app, KeyCode::Char('o'));
         let screen = render(&app, 120, 20);
         println!("--- Après annulation ---\n{screen}");
-        assert!(screen.contains("Prêts à commit (1)"), "a.txt est de nouveau prêt à commit");
+        assert!(
+            screen.contains("Prêts à commit (1)"),
+            "a.txt est de nouveau prêt à commit"
+        );
 
         // Écran étroit : les panneaux s'empilent.
         println!("--- Écran étroit ---\n{}", render(&app, 60, 24));
@@ -471,101 +636,5 @@ mod tests {
         assert!(dir.join("plus-tard.txt").exists());
 
         std::fs::remove_dir_all(dir).ok();
-    }
-}
-
-/// Nombre maximum de fichiers listés dans l'aperçu.
-const PREVIEW_MAX_FILES: usize = 8;
-
-fn draw_rewind_popup(frame: &mut Frame, description: &str, steps: usize, preview: &RestorePreview) {
-    let mut text = vec![
-        Line::from("Revenir à l'état juste avant :"),
-        Line::from(vec!["→ ".magenta(), description.to_string().bold()]),
-        Line::from(
-            format!(
-                "{steps} action{} ser{} défaite{}.",
-                plural(steps),
-                if steps > 1 { "ont" } else { "a" },
-                plural(steps)
-            )
-            .dark_gray(),
-        ),
-        Line::default(),
-    ];
-
-    if preview.is_empty() {
-        text.push(Line::from("Aucun changement : tu es déjà dans cet état.".green()));
-    } else {
-        text.push(Line::from("Ce qui va changer :".bold()));
-        if let Some((from, to)) = &preview.branch {
-            text.push(Line::from(format!("  Branche : {from} → {to}")));
-        }
-        if let Some((from, to)) = &preview.commit {
-            text.push(Line::from(format!("  Commit  : {from}")));
-            text.push(Line::from(format!("         → {to}")));
-        }
-        for (change, path) in preview.changes.iter().take(PREVIEW_MAX_FILES) {
-            let (symbol, label, color) = match change {
-                Change::Added => ("+", "sera recréé", Color::Green),
-                Change::Deleted => ("-", "sera supprimé", Color::Red),
-                _ => ("~", "sera modifié", Color::Yellow),
-            };
-            text.push(Line::from(vec![
-                Span::styled(format!("  {symbol} "), Style::new().fg(color)),
-                Span::raw(path.clone()),
-                Span::styled(format!("  {label}"), Style::new().fg(Color::DarkGray)),
-            ]));
-        }
-        if preview.changes.len() > PREVIEW_MAX_FILES {
-            text.push(Line::from(
-                format!("  … et {} autre(s) fichier(s)", preview.changes.len() - PREVIEW_MAX_FILES)
-                    .dark_gray(),
-            ));
-        }
-        if !preview.staging.is_empty() {
-            text.push(Line::from(format!(
-                "  Prêts à commit : {} fichier(s) changeront d'état",
-                preview.staging.len()
-            )));
-        }
-    }
-
-    text.push(Line::default());
-    text.push(Line::from(
-        "L'état actuel est sauvegardé avant : u pour rétablir.".dark_gray(),
-    ));
-    text.push(Line::from(vec![
-        " o ".black().on_gray(),
-        " oui   ".into(),
-        " n ".black().on_gray(),
-        " non".into(),
-    ]));
-
-    let height = text.len() as u16 + 2;
-    let area = popup_area(frame.area(), 76, height);
-    let block = Block::bordered()
-        .title(" Revenir en arrière ? ".bold())
-        .border_style(Style::new().fg(Color::Magenta));
-    frame.render_widget(Clear, area);
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), area);
-}
-
-fn plural(count: usize) -> &'static str {
-    if count > 1 {
-        "s"
-    } else {
-        ""
-    }
-}
-
-/// Rectangle centré de taille donnée (réduit si l'écran est plus petit).
-fn popup_area(area: Rect, width: u16, height: u16) -> Rect {
-    let width = width.min(area.width);
-    let height = height.min(area.height);
-    Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
-        width,
-        height,
     }
 }

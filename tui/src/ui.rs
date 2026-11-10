@@ -5,9 +5,11 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
-use rewind_core::{BranchNode, Change, FileEntry, PushPreview, RepoStatus, RestorePreview};
+use rewind_core::{
+    BranchNode, Change, FileEntry, GitHistoryEntry, PushPreview, RepoStatus, RestorePreview,
+};
 
-use crate::app::{App, Flash, InputKind, MenuItem, Mode, Panel, View};
+use crate::app::{App, Flash, InputKind, MenuItem, Mode, Panel, TimelineTab, View, HISTORY_MENU};
 
 /// En dessous de cette largeur, les panneaux s'empilent verticalement.
 const NARROW_WIDTH: u16 = 90;
@@ -50,10 +52,66 @@ pub fn draw(frame: &mut Frame, app: &App) {
             entry,
             steps,
             preview,
-        } => draw_rewind_popup(frame, &entry.description, *steps, preview),
+        } => draw_rewind_popup(frame, &entry.description, Some(*steps), preview),
         Mode::ConfirmDelete { branch } => draw_delete_popup(frame, branch),
         Mode::ConfirmPush { preview } => draw_push_popup(frame, preview),
+        Mode::HistoryMenu { entry, selected } => draw_history_menu(frame, entry, *selected),
+        Mode::ConfirmReset { entry, preview } => draw_rewind_popup(
+            frame,
+            &format!("{} — {}", entry.short, entry.description),
+            None,
+            preview,
+        ),
     }
+}
+
+/// Onglet « Historique Git » : tous les déplacements de HEAD, même hors de rewind.
+fn draw_git_history(frame: &mut Frame, area: Rect, app: &App, block: Block) {
+    if app.git_history.is_empty() {
+        let text = vec![
+            Line::default(),
+            Line::from("Aucun historique Git pour l'instant.").centered(),
+        ];
+        frame.render_widget(Paragraph::new(text).block(block), area);
+        return;
+    }
+
+    let now = unix_now();
+    let items: Vec<ListItem> = app
+        .git_history
+        .iter()
+        .map(|entry| {
+            let mut spans = vec![
+                format!("{:<14}", relative_time(now, entry.timestamp)).dark_gray(),
+                format!("{}  ", entry.short).dark_gray(),
+                Span::raw(entry.description.clone()),
+            ];
+            if entry.lost {
+                spans.push("   ⚠ perdu : aucune branche ne le contient".red().bold());
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶ ");
+    let mut state = ListState::default().with_selected(Some(app.git_selected));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_history_menu(frame: &mut Frame, entry: &GitHistoryEntry, selected: usize) {
+    let area = popup_area(frame.area(), 64, HISTORY_MENU.len() as u16 + 2);
+    let block = Block::bordered()
+        .title(format!(" {} — {} ", entry.short, entry.description).bold())
+        .border_style(Style::new().fg(Color::Magenta));
+    let list = List::new(HISTORY_MENU.iter().map(|label| ListItem::new(*label)))
+        .block(block)
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▶ ");
+    let mut state = ListState::default().with_selected(Some(selected));
+    frame.render_widget(Clear, area);
+    frame.render_stateful_widget(list, area, &mut state);
 }
 
 /// Nombre maximum de commits listés dans l'aperçu d'un envoi.
@@ -300,10 +358,33 @@ fn draw_delete_popup(frame: &mut Frame, branch: &str) {
 
 /// Vue chronologie : toutes les actions, la plus récente en haut.
 fn draw_timeline(frame: &mut Frame, area: Rect, app: &App) {
+    // Deux onglets dans le titre : l'actif est en couleur inversée.
+    let tab = |label: String, active: bool| {
+        if active {
+            label.bold().black().on_magenta()
+        } else {
+            label.dark_gray()
+        }
+    };
+    let on_actions = app.timeline_tab == TimelineTab::Actions;
+    let title = Line::from(vec![
+        tab(
+            format!(" Chronologie ({} actions) ", app.timeline.len()),
+            on_actions,
+        ),
+        " ".into(),
+        tab(" Historique Git ".to_string(), !on_actions),
+        "  ⇥ ".dark_gray(),
+    ]);
     let block = Block::bordered()
-        .title(format!(" Chronologie ({} actions) ", app.timeline.len()).bold())
+        .title(title)
         .border_type(BorderType::Thick)
         .border_style(Style::new().fg(Color::Magenta));
+
+    if !on_actions {
+        draw_git_history(frame, area, app, block);
+        return;
+    }
 
     if app.timeline.is_empty() {
         let text = vec![
@@ -577,7 +658,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         ],
         View::Timeline => &[
             ("↑↓", "choisir"),
-            ("Entrée", "revenir juste avant"),
+            ("Entrée", "revenir / récupérer"),
+            ("⇥", "rewind / Git"),
             ("u", "annuler"),
             ("b", "arbre"),
             ("t", "fichiers"),
@@ -662,21 +744,34 @@ fn draw_undo_popup(frame: &mut Frame, description: &str) {
 /// Nombre maximum de fichiers listés dans l'aperçu.
 const PREVIEW_MAX_FILES: usize = 8;
 
-fn draw_rewind_popup(frame: &mut Frame, description: &str, steps: usize, preview: &RestorePreview) {
-    let mut text = vec![
-        Line::from("Revenir à l'état juste avant :"),
-        Line::from(vec!["→ ".magenta(), description.to_string().bold()]),
-        Line::from(
-            format!(
-                "{steps} action{} ser{} défaite{}.",
-                plural(steps),
-                if steps > 1 { "ont" } else { "a" },
-                plural(steps)
-            )
-            .dark_gray(),
-        ),
-        Line::default(),
-    ];
+/// Aperçu avant un retour en arrière. `steps` : nombre d'actions rewind défaites
+/// (retour dans la chronologie), `None` pour un retour sur un commit de l'historique Git.
+fn draw_rewind_popup(
+    frame: &mut Frame,
+    description: &str,
+    steps: Option<usize>,
+    preview: &RestorePreview,
+) {
+    let mut text = match steps {
+        Some(steps) => vec![
+            Line::from("Revenir à l'état juste avant :"),
+            Line::from(vec!["→ ".magenta(), description.to_string().bold()]),
+            Line::from(
+                format!(
+                    "{steps} action{} ser{} défaite{}.",
+                    plural(steps),
+                    if steps > 1 { "ont" } else { "a" },
+                    plural(steps)
+                )
+                .dark_gray(),
+            ),
+        ],
+        None => vec![
+            Line::from("Ramener la branche actuelle sur ce commit :"),
+            Line::from(vec!["→ ".magenta(), description.to_string().bold()]),
+        ],
+    };
+    text.push(Line::default());
 
     if preview.is_empty() {
         text.push(Line::from(
@@ -951,6 +1046,53 @@ mod tests {
         press(&mut app, KeyCode::Char('u'));
         press(&mut app, KeyCode::Char('o'));
         assert!(render(&app, 110, 22).contains("└─ f1"), "u restaure f1");
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn recuperer_un_commit_perdu_depuis_l_historique_git() {
+        let dir = demo_repo();
+        // Un commit fait puis effacé par un `reset --hard` tapé hors de rewind.
+        git(&dir, &["commit", "-q", "-am", "Travail précieux"]);
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let lost = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Tab);
+        let screen = render(&app, 110, 20);
+        println!("--- Historique Git ---\n{screen}");
+        assert!(screen.contains("Historique Git"));
+        assert!(screen.contains("Reset vers HEAD~1"));
+        assert!(screen.contains("Commit « Travail précieux »   ⚠ perdu"));
+
+        // Le commit perdu → menu → « Ramener la branche actuelle ici ».
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 110, 20);
+        println!("--- Menu ---\n{screen}");
+        assert!(screen.contains("Créer une branche sur ce commit"));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 110, 24);
+        println!("--- Aperçu ---\n{screen}");
+        assert!(screen.contains("Ramener la branche actuelle sur ce commit"));
+        assert!(screen.contains("Commit  :"));
+        assert!(
+            !screen.contains("notes.txt"),
+            "le fichier non suivi n'est pas concerné"
+        );
+
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.repo.run(&["rev-parse", "HEAD"]).unwrap().trim(), lost);
+        assert!(app.last_action().unwrap().starts_with("Ramener main sur"));
 
         std::fs::remove_dir_all(dir).ok();
     }

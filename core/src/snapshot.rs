@@ -33,6 +33,10 @@ use crate::status::Change;
 
 const SNAPSHOT_PREFIX: &str = "refs/rewind/snapshots/";
 
+/// Message laissé dans le reflog quand rewind déplace une branche ou HEAD :
+/// l'historique Git (voir `recovery.rs`) le reconnaît et l'affiche comme tel.
+const REFLOG_MESSAGE: &str = "rewind: retour en arrière";
+
 /// Identité utilisée pour les commits internes de rewind,
 /// pour ne pas dépendre de la configuration de l'utilisateur.
 const IDENTITY: [(&str, &str); 4] = [
@@ -126,6 +130,58 @@ impl Repo {
         })
     }
 
+    /// Un « snapshot » qui n'en est pas un : l'état d'un commit (fichiers suivis et
+    /// index = ceux du commit), sur la branche actuelle, en gardant les fichiers
+    /// non suivis actuels. Il sert à ramener la branche sur ce commit avec `restore`.
+    pub(crate) fn commit_as_snapshot(&self, commit: &str) -> Result<Snapshot, GitError> {
+        let tree = self
+            .run(&["rev-parse", "--verify", &format!("{commit}^{{tree}}")])
+            .map_err(|_| GitError::Refused(format!("Le commit {commit} est introuvable.")))?
+            .trim()
+            .to_string();
+        let commit = self
+            .run(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])?
+            .trim()
+            .to_string();
+        let worktree_tree = self.tree_with_untracked(&tree)?;
+        Ok(Snapshot {
+            reference: commit.clone(),
+            head_ref: self.head_ref(),
+            head: Some(commit),
+            // Les autres branches ne bougent pas.
+            branches: None,
+            parents: Vec::new(),
+            index_tree: tree,
+            worktree_tree,
+        })
+    }
+
+    /// L'arbre `tree` complété par les fichiers non suivis actuels
+    /// (toujours sur une copie temporaire de l'index : le vrai n'est pas touché).
+    fn tree_with_untracked(&self, tree: &str) -> Result<String, GitError> {
+        let untracked = self.run(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+        let files: Vec<&str> = untracked.split('\0').filter(|f| !f.is_empty()).collect();
+        if files.is_empty() {
+            return Ok(tree.to_string());
+        }
+
+        let temp_index = self.git_path("rewind-temp-index")?;
+        let result = (|| {
+            let with_index = |args: &[&str]| {
+                let mut cmd = self.command(args);
+                cmd.env("GIT_INDEX_FILE", &temp_index);
+                execute(cmd, args)
+            };
+            with_index(&["read-tree", tree])?;
+            let mut add = vec!["add", "--"];
+            add.extend(&files);
+            with_index(&add)?;
+            Ok(with_index(&["write-tree"])?.trim().to_string())
+        })();
+        let _ = fs::remove_file(&temp_index);
+        result
+    }
+
     /// Branches locales : (`refs/heads/nom`, commit), triées par nom.
     pub(crate) fn local_branch_refs(&self) -> Result<Vec<(String, String)>, GitError> {
         let output = self.run(&[
@@ -198,11 +254,11 @@ impl Repo {
         if let Some(saved) = &snapshot.branches {
             for (name, _) in self.local_branch_refs()? {
                 if !saved.iter().any(|(saved_name, _)| *saved_name == name) {
-                    self.run(&["update-ref", "-d", &name])?;
+                    self.run(&["update-ref", "-m", REFLOG_MESSAGE, "-d", &name])?;
                 }
             }
             for (name, commit) in saved {
-                self.run(&["update-ref", name, commit])?;
+                self.run(&["update-ref", "-m", REFLOG_MESSAGE, name, commit])?;
             }
             self.set_rewind_parents(&snapshot.parents)?;
         }
@@ -210,18 +266,25 @@ impl Repo {
         // 2. HEAD : remettre la bonne branche sur le bon commit.
         match (&snapshot.head_ref, &snapshot.head) {
             (Some(branch), Some(commit)) => {
-                self.run(&["update-ref", branch, commit])?;
-                self.run(&["symbolic-ref", "HEAD", branch])?;
+                self.run(&["update-ref", "-m", REFLOG_MESSAGE, branch, commit])?;
+                self.run(&["symbolic-ref", "-m", REFLOG_MESSAGE, "HEAD", branch])?;
             }
             (Some(branch), None) => {
                 // Le dépôt n'avait aucun commit : la branche ne doit pas exister.
-                self.run(&["symbolic-ref", "HEAD", branch])?;
+                self.run(&["symbolic-ref", "-m", REFLOG_MESSAGE, "HEAD", branch])?;
                 if self.run(&["rev-parse", "-q", "--verify", branch]).is_ok() {
-                    self.run(&["update-ref", "-d", branch])?;
+                    self.run(&["update-ref", "-m", REFLOG_MESSAGE, "-d", branch])?;
                 }
             }
             (None, Some(commit)) => {
-                self.run(&["update-ref", "--no-deref", "HEAD", commit])?;
+                self.run(&[
+                    "update-ref",
+                    "-m",
+                    REFLOG_MESSAGE,
+                    "--no-deref",
+                    "HEAD",
+                    commit,
+                ])?;
             }
             (None, None) => {
                 return Err(GitError::Parse("snapshot sans branche ni commit".into()));

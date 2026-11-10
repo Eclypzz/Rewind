@@ -9,8 +9,8 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use rewind_core::{
-    BranchNode, FileEntry, GitError, JournalEntry, PushPreview, Repo, RepoStatus, RestorePreview,
-    Version,
+    BranchNode, FileEntry, GitError, GitHistoryEntry, JournalEntry, PushPreview, Repo, RepoStatus,
+    RestorePreview, Version,
 };
 
 /// Délai entre deux rafraîchissements automatiques.
@@ -18,6 +18,9 @@ const AUTO_REFRESH: Duration = Duration::from_secs(2);
 
 /// Nombre maximum de versions affichées pour une branche.
 const VERSIONS_LIMIT: usize = 50;
+
+/// Nombre maximum d'entrées affichées dans l'historique Git.
+const GIT_HISTORY_LIMIT: usize = 100;
 
 /// Les trois panneaux de fichiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +56,15 @@ pub enum View {
     Timeline,
     /// La carte des branches et leurs versions.
     Tree,
+}
+
+/// Les deux onglets de la chronologie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineTab {
+    /// Les actions faites avec rewind (annulables).
+    Actions,
+    /// Tous les déplacements de HEAD, même hors de rewind (reflog).
+    Git,
 }
 
 /// Les entrées du menu d'une branche.
@@ -124,7 +136,23 @@ pub enum Mode {
     ConfirmDelete { branch: String },
     /// Confirmation avant d'envoyer des commits (non annulable), avec l'aperçu.
     ConfirmPush { preview: PushPreview },
+    /// Menu d'une entrée de l'historique Git.
+    HistoryMenu {
+        entry: GitHistoryEntry,
+        selected: usize,
+    },
+    /// Confirmation avant de ramener la branche sur un commit, avec l'aperçu.
+    ConfirmReset {
+        entry: GitHistoryEntry,
+        preview: RestorePreview,
+    },
 }
+
+/// Entrées du menu d'une ligne de l'historique Git.
+pub const HISTORY_MENU: [&str; 2] = [
+    "+  Créer une branche sur ce commit (ne touche à rien)",
+    "↺  Ramener la branche actuelle ici (annulable)",
+];
 
 /// Opération réseau en attente. Elle peut prendre plusieurs secondes : on affiche
 /// d'abord « en cours… », puis la boucle principale la lance après avoir dessiné.
@@ -160,6 +188,12 @@ pub struct App {
     pub selected: [usize; 3],
     /// Ligne sélectionnée dans la chronologie.
     pub timeline_selected: usize,
+    /// Onglet affiché dans la chronologie.
+    pub timeline_tab: TimelineTab,
+    /// Historique Git (reflog), du plus récent au plus ancien.
+    pub git_history: Vec<GitHistoryEntry>,
+    /// Ligne sélectionnée dans l'historique Git.
+    pub git_selected: usize,
     /// Ligne sélectionnée dans l'arbre.
     pub tree_selected: usize,
     /// Zone où l'arbre a été dessiné, pour savoir sur quelle ligne on clique.
@@ -185,6 +219,9 @@ impl App {
             focus: Panel::Unstaged,
             selected: [0; 3],
             timeline_selected: 0,
+            timeline_tab: TimelineTab::Actions,
+            git_history: Vec::new(),
+            git_selected: 0,
             tree_selected: 0,
             tree_area: Cell::new(Rect::default()),
             pending: None,
@@ -231,6 +268,12 @@ impl App {
         // L'arbre demande plusieurs appels à Git : on ne le relit que s'il est visible.
         if self.view == View::Tree {
             self.refresh_tree();
+        }
+        if self.view == View::Timeline && self.timeline_tab == TimelineTab::Git {
+            self.git_history = self.repo.git_history(GIT_HISTORY_LIMIT).unwrap_or_default();
+            self.git_selected = self
+                .git_selected
+                .min(self.git_history.len().saturating_sub(1));
         }
 
         // Si des éléments ont disparu, la sélection ne doit pas dépasser la liste.
@@ -286,10 +329,37 @@ impl App {
                 items,
                 selected,
             } => self.on_key_menu(key.code, branch, items, selected),
+            Mode::HistoryMenu { entry, selected } => {
+                self.on_key_history_menu(key.code, entry, selected)
+            }
             mode @ (Mode::ConfirmUndo { .. }
             | Mode::ConfirmRewind { .. }
             | Mode::ConfirmDelete { .. }
-            | Mode::ConfirmPush { .. }) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmPush { .. }
+            | Mode::ConfirmReset { .. }) => self.on_key_confirm(key.code, mode),
+        }
+    }
+
+    fn on_key_history_menu(&mut self, code: KeyCode, entry: GitHistoryEntry, selected: usize) {
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Down | KeyCode::Up | KeyCode::Char('j') | KeyCode::Char('k') => {
+                self.mode = Mode::HistoryMenu {
+                    entry,
+                    selected: 1 - selected,
+                }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') if selected == 0 => {
+                self.mode = Mode::Input {
+                    text: format!("recuperation-{}", entry.short),
+                    kind: InputKind::CreateBranch { from: entry.short },
+                }
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => match self.repo.preview_reset(&entry.commit) {
+                Ok(preview) => self.mode = Mode::ConfirmReset { entry, preview },
+                Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+            },
+            _ => self.mode = Mode::HistoryMenu { entry, selected },
         }
     }
 
@@ -447,7 +517,11 @@ impl App {
         }
         self.view = view;
         match view {
-            View::Timeline => self.timeline_selected = 0,
+            View::Timeline => {
+                self.timeline_selected = 0;
+                self.git_selected = 0;
+                self.refresh();
+            }
             View::Tree => {
                 self.refresh_tree();
                 // On se place sur la branche actuelle.
@@ -492,16 +566,33 @@ impl App {
     }
 
     fn on_key_timeline(&mut self, code: KeyCode) {
-        let count = self.timeline.len();
+        if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
+            self.timeline_tab = match self.timeline_tab {
+                TimelineTab::Actions => TimelineTab::Git,
+                TimelineTab::Git => TimelineTab::Actions,
+            };
+            self.git_selected = 0;
+            self.refresh();
+            return;
+        }
+        let (count, selected) = match self.timeline_tab {
+            TimelineTab::Actions => (self.timeline.len(), &mut self.timeline_selected),
+            TimelineTab::Git => (self.git_history.len(), &mut self.git_selected),
+        };
         match code {
             KeyCode::Esc => self.view = View::Files,
             KeyCode::Down | KeyCode::Char('j') if count > 0 => {
-                self.timeline_selected = (self.timeline_selected + 1).min(count - 1)
+                *selected = (*selected + 1).min(count - 1)
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.timeline_selected = self.timeline_selected.saturating_sub(1)
-            }
-            KeyCode::Enter | KeyCode::Char(' ') => self.ask_rewind(),
+            KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+            KeyCode::Enter | KeyCode::Char(' ') => match self.timeline_tab {
+                TimelineTab::Actions => self.ask_rewind(),
+                TimelineTab::Git => {
+                    if let Some(entry) = self.git_history.get(self.git_selected).cloned() {
+                        self.mode = Mode::HistoryMenu { entry, selected: 0 };
+                    }
+                }
+            },
             _ => {}
         }
     }
@@ -679,6 +770,7 @@ impl App {
                 let result = match &mode {
                     Mode::ConfirmRewind { entry, .. } => self.repo.rewind_to(entry),
                     Mode::ConfirmDelete { branch } => self.repo.delete_branch(branch),
+                    Mode::ConfirmReset { entry, .. } => self.repo.reset_to_commit(&entry.commit),
                     _ => self.repo.undo_last(),
                 };
                 if result.is_ok() {

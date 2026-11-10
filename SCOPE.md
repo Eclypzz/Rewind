@@ -154,6 +154,10 @@ Scénarios couverts par des tests automatisés :
 - **V3** : IA (détail ci-dessous)
 - **V4** : interface graphique Tauri branchée sur le même `core`, avec la carte
   du projet en vrai graphique (bulles, liens courbes)
+- **Idée à placer (après la V2)** : notes liées aux fichiers et documentation vivante
+  (détail ci-dessous)
+- **Petite étape à placer** : HUD entièrement cliquable à la souris (fichiers, boutons
+  de la barre du bas, onglets, menus et fenêtres)
 
 ### V2 — Voyager dans le temps et comprendre
 
@@ -188,6 +192,30 @@ Scénarios couverts par des tests automatisés :
 - ✅ **Pull quand les deux côtés ont avancé** : il fusionne le distant (et ouvre la
   résolution s'il y a des conflits).
 - ⏳ Les autres chantiers de la V2.
+
+### Idée — Notes liées aux fichiers et documentation vivante
+
+Proposée le 10/11/2026, à placer dans la feuille de route après la V2.
+
+**Objectif** : attacher au code le *pourquoi* et le *comment s'en servir* (instructions,
+consignes, transmission entre développeurs), là où rewind montre déjà le *quand* et le
+*comment ça a changé*.
+
+**Première étape** :
+- une note attachée à un fichier (et plus tard à quelques lignes), visible dans le HUD ;
+- **détection d'obsolescence** : la note est épinglée à une version du fichier ; si le
+  fichier change ensuite, rewind le signale (« le fichier a changé depuis cette note ») ;
+- décision à prendre : notes dans des fichiers du dépôt (partagées, relues en revue de
+  code) ou dans une référence Git cachée (invisibles, moins faciles à partager).
+
+**Plus tard** :
+- manuel utilisateur construit à partir des notes et de l'arborescence du code ;
+- **fiche d'une fonctionnalité** (une branche de l'arbre) : ses notes, ses versions,
+  l'état de ses tests et sa **démo générée par le code** (comme `docs/demo.svg`),
+  exportable en page pour la présenter à un client.
+
+**Vigilance** : c'est presque un second produit (documentation et présentation) ;
+commencer petit.
 
 ### V3 — IA
 

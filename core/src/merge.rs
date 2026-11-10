@@ -69,22 +69,36 @@ impl Repo {
         let target = self.current_branch().ok_or_else(|| {
             GitError::Refused("Tu n'es sur aucune branche (HEAD détachée).".into())
         })?;
-        if source.starts_with('-')
-            || self
-                .run(&[
-                    "rev-parse",
-                    "-q",
-                    "--verify",
-                    &format!("{source}^{{commit}}"),
-                ])
-                .is_err()
-        {
-            return Err(GitError::Refused(format!("« {source} » est introuvable.")));
+        self.preview_between("HEAD", &target, source, source)
+    }
+
+    /// Calcule ce que ferait la fusion de `source` dans `ours` (deux commits ou
+    /// branches quelconques), sans rien toucher. Les libellés servent à l'affichage.
+    pub(crate) fn preview_between(
+        &self,
+        ours: &str,
+        ours_label: &str,
+        source: &str,
+        source_label: &str,
+    ) -> Result<MergePreview, GitError> {
+        for commit in [ours, source] {
+            if commit.starts_with('-')
+                || self
+                    .run(&[
+                        "rev-parse",
+                        "-q",
+                        "--verify",
+                        &format!("{commit}^{{commit}}"),
+                    ])
+                    .is_err()
+            {
+                return Err(GitError::Refused(format!("« {commit} » est introuvable.")));
+            }
         }
 
         let mut preview = MergePreview {
-            source: source.to_string(),
-            target,
+            source: source_label.to_string(),
+            target: ours_label.to_string(),
             kind: MergeKind::Merge,
             commits: Vec::new(),
             changes: Vec::new(),
@@ -92,7 +106,7 @@ impl Repo {
             whitespace_resolved: false,
         };
 
-        if self.is_ancestor(source, "HEAD") {
+        if self.is_ancestor(source, ours) {
             preview.kind = MergeKind::UpToDate;
             return Ok(preview);
         }
@@ -102,25 +116,26 @@ impl Repo {
                 "log",
                 "--reverse",
                 "--format=%s",
-                &format!("HEAD..{source}"),
+                &format!("{ours}..{source}"),
                 "--",
             ])?
             .lines()
             .map(str::to_string)
             .collect();
 
-        let result_tree = if self.is_ancestor("HEAD", source) {
+        let result_tree = if self.is_ancestor(ours, source) {
             preview.kind = MergeKind::FastForward;
             self.run(&["rev-parse", &format!("{source}^{{tree}}")])?
                 .trim()
                 .to_string()
         } else {
-            let (tree, conflicts) = self.simulate_merge(source, None)?;
+            let (tree, conflicts) = self.simulate_merge(ours, source, None)?;
             if conflicts.is_empty() {
                 tree
             } else {
                 // Peut-être de faux conflits : on réessaie en ignorant les espaces.
-                let (tree_ws, conflicts_ws) = self.simulate_merge(source, Some(IGNORE_SPACES))?;
+                let (tree_ws, conflicts_ws) =
+                    self.simulate_merge(ours, source, Some(IGNORE_SPACES))?;
                 if conflicts_ws.is_empty() {
                     preview.whitespace_resolved = true;
                     tree_ws
@@ -131,8 +146,11 @@ impl Repo {
             }
         };
 
-        let head_tree = self.run(&["rev-parse", "HEAD^{tree}"])?.trim().to_string();
-        preview.changes = self.diff_trees(&head_tree, &result_tree)?;
+        let ours_tree = self
+            .run(&["rev-parse", &format!("{ours}^{{tree}}")])?
+            .trim()
+            .to_string();
+        preview.changes = self.diff_trees(&ours_tree, &result_tree)?;
         Ok(preview)
     }
 
@@ -180,9 +198,11 @@ impl Repo {
         })
     }
 
-    /// Simule la fusion en mémoire : (arbre résultant, fichiers en conflit).
+    /// Simule la fusion de `source` dans `ours`, en mémoire :
+    /// (arbre résultant, fichiers en conflit).
     fn simulate_merge(
         &self,
+        ours: &str,
         source: &str,
         option: Option<&str>,
     ) -> Result<(String, Vec<String>), GitError> {
@@ -190,7 +210,7 @@ impl Repo {
         if let Some(option) = option {
             args.extend(["-X", option]);
         }
-        args.extend(["HEAD", source]);
+        args.extend([ours, source]);
 
         // Ici, un code de retour 1 n'est pas une erreur : il signale des conflits.
         let output = self

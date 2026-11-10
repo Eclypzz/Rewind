@@ -5,6 +5,7 @@
 //! plus tard de brancher une interface graphique sur le même code.
 
 mod actions;
+mod assembly;
 mod bisect;
 mod branches;
 mod conflicts;

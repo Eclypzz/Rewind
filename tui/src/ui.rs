@@ -11,8 +11,8 @@ use rewind_core::{
 };
 
 use crate::app::{
-    unix_now, App, Flash, InputKind, MenuItem, Mode, Panel, TimelineTab, View, HISTORY_MENU,
-    SAVE_MENU, TRASH_MENU,
+    unix_now, App, AssembleStage, AssemblyDraft, Flash, InputKind, MenuItem, Mode, Panel,
+    TimelineTab, View, HISTORY_MENU, SAVE_MENU, TRASH_MENU,
 };
 
 /// En dessous de cette largeur, les panneaux s'empilent verticalement.
@@ -117,6 +117,30 @@ pub fn draw(frame: &mut Frame, app: &App) {
         ),
         Mode::ConfirmMerge { preview } => draw_merge_popup(frame, preview),
         Mode::ConfirmAbortMerge => draw_abort_merge_popup(frame),
+        Mode::AssemblePick {
+            stage,
+            draft,
+            options,
+            selected,
+        } => {
+            let title = match stage {
+                AssembleStage::FirstVersion => {
+                    format!("Assembler : quelle version de {} ?", draft.first_branch)
+                }
+                AssembleStage::SecondBranch => "Avec quelle autre branche ?".to_string(),
+                AssembleStage::SecondVersion => format!(
+                    "Quelle version de {} ?",
+                    draft.second_branch.as_deref().unwrap_or("?")
+                ),
+            };
+            let labels: Vec<&str> = options.iter().map(|o| o.display.as_str()).collect();
+            draw_choice(frame, &title, &labels, *selected)
+        }
+        Mode::ConfirmAssembly {
+            draft,
+            name,
+            preview,
+        } => draw_assembly_popup(frame, draft, name, preview),
         Mode::ConfirmFileRestore { path, version } => draw_file_restore_popup(frame, path, version),
         Mode::PickGood { versions, selected } => {
             let now = unix_now();
@@ -139,6 +163,87 @@ pub fn draw(frame: &mut Frame, app: &App) {
             )
         }
     }
+}
+
+/// Aperçu avant un assemblage de versions.
+fn draw_assembly_popup(
+    frame: &mut Frame,
+    draft: &AssemblyDraft,
+    name: &str,
+    preview: &MergePreview,
+) {
+    let first = draft.first.as_ref().map_or("?", |(_, l)| l.as_str());
+    let second = draft.second.as_ref().map_or("?", |(_, l)| l.as_str());
+    let mut text = vec![
+        Line::from(vec![
+            Span::raw("Créer la branche d'essai "),
+            name.to_string().cyan().bold(),
+            Span::raw(" :"),
+        ]),
+        Line::from(vec![
+            "  ● ".cyan(),
+            first.to_string().bold(),
+            "  point de départ".dark_gray(),
+        ]),
+        Line::from(vec![
+            "  + ".cyan(),
+            second.to_string().bold(),
+            "  fusionnée dedans".dark_gray(),
+        ]),
+        Line::from(
+            format!(
+                "Les branches {} et {} ne sont pas touchées.",
+                draft.first_branch,
+                draft.second_branch.as_deref().unwrap_or("?")
+            )
+            .dark_gray(),
+        ),
+        Line::default(),
+        Line::from(format!(
+            "{} fichier(s) apporté(s) par {second}.",
+            preview.changes.len()
+        )),
+    ];
+    if preview.whitespace_resolved {
+        text.push(Line::from(
+            "Des conflits d'espaces seulement seront réglés automatiquement.".cyan(),
+        ));
+    }
+    if preview.conflicts.is_empty() {
+        text.push(Line::from("✓ Aucun conflit.".green()));
+    } else {
+        text.push(Line::from(
+            format!(
+                "⚠ {} conflit(s) : {} — tu pourras les résoudre ensuite.",
+                preview.conflicts.len(),
+                preview.conflicts.join(", ")
+            )
+            .red(),
+        ));
+    }
+    text.extend([
+        Line::default(),
+        Line::from("Pense à lancer tes tests sur la branche d'essai : deux versions".dark_gray()),
+        Line::from(
+            "qui n'ont jamais coexisté peuvent se combiner sans conflit… et casser.".dark_gray(),
+        ),
+        Line::from("Annulable d'un coup avec u.".dark_gray()),
+        Line::from(vec![
+            " o ".black().on_gray(),
+            " assembler   ".into(),
+            " n ".black().on_gray(),
+            " non".into(),
+        ]),
+    ]);
+    let area = popup_area(frame.area(), 76, text.len() as u16 + 2);
+    let block = Block::bordered()
+        .title(" Assembler des versions ? ".bold())
+        .border_style(Style::new().fg(Color::Cyan));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        area,
+    );
 }
 
 /// Historique d'un fichier : la barre de temps en haut, les versions à gauche,
@@ -997,6 +1102,7 @@ fn draw_branch_menu(
                 MenuItem::Rename => "✎  Renommer".to_string(),
                 MenuItem::Delete => "-  Supprimer (annulable)".to_string(),
                 MenuItem::Merge => "⤵  Fusionner dans la branche actuelle…".to_string(),
+                MenuItem::Assemble => "⧉  Assembler une version avec une autre…".to_string(),
                 MenuItem::Recreate => "⎇  Recréer cette branche".to_string(),
                 MenuItem::Forget => "×  Retirer de la carte".to_string(),
             };
@@ -1434,6 +1540,7 @@ fn draw_input_popup(frame: &mut Frame, kind: &InputKind, text: &str) {
             (format!(" Nouvelle branche depuis {from} "), Color::Blue)
         }
         InputKind::RenameBranch { old } => (format!(" Renommer la branche {old} "), Color::Blue),
+        InputKind::AssemblyName { .. } => (" Nom de la branche d'essai ".to_string(), Color::Cyan),
         InputKind::BisectCommand => (
             " Commande de test (réussit = ça marche) ".to_string(),
             Color::Yellow,
@@ -1609,7 +1716,7 @@ mod tests {
     use ratatui::Terminal;
     use rewind_core::Repo;
 
-    use crate::app::App;
+    use crate::app::{App, MenuItem};
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
@@ -1734,11 +1841,8 @@ mod tests {
         );
         assert!(!screen.contains("Aller sur cette branche"));
 
-        // Créer f1 depuis main (après « Récupérer », « Envoyer » et « Trouver le commit… »).
-        for _ in 0..3 {
-            press(&mut app, KeyCode::Down);
-        }
-        press(&mut app, KeyCode::Enter);
+        // Créer f1 depuis main.
+        choose(&mut app, MenuItem::Create);
         for c in "f1".chars() {
             press(&mut app, KeyCode::Char(c));
         }
@@ -1773,10 +1877,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Down); // f1
         press(&mut app, KeyCode::Enter); // menu de f1
-        for _ in 0..3 {
-            press(&mut app, KeyCode::Down); // Aller, Créer, Renommer → Supprimer
-        }
-        press(&mut app, KeyCode::Enter);
+        choose(&mut app, MenuItem::Delete);
         let screen = render(&app, 110, 22);
         println!("--- Confirmation de suppression ---\n{screen}");
         assert!(screen.contains("Supprimer la branche f1 ?"));
@@ -2022,13 +2123,10 @@ mod tests {
         press(&mut app, KeyCode::Char('b'));
         let row =
             |app: &App, name: &str| app.tree.iter().position(|n| n.branch.name == name).unwrap();
-        // Menu de f1 : Aller, Créer, Renommer, Supprimer, Fusionner.
+        // Menu de f1 → Fusionner.
         app.tree_selected = row(&app, "f1");
         press(&mut app, KeyCode::Enter);
-        for _ in 0..4 {
-            press(&mut app, KeyCode::Down);
-        }
-        press(&mut app, KeyCode::Enter);
+        choose(&mut app, MenuItem::Merge);
         let screen = render(&app, 100, 26);
         println!("--- Aperçu de la fusion de f1 ---\n{screen}");
         assert!(screen.contains("Fusionner f1 dans main ?"));
@@ -2041,10 +2139,7 @@ mod tests {
         // f2 est en conflit : l'aperçu le dit.
         app.tree_selected = row(&app, "f2");
         press(&mut app, KeyCode::Enter);
-        for _ in 0..4 {
-            press(&mut app, KeyCode::Down);
-        }
-        press(&mut app, KeyCode::Enter);
+        choose(&mut app, MenuItem::Merge);
         let screen = render(&app, 100, 26);
         println!("--- Aperçu avec conflit ---\n{screen}");
         assert!(screen.contains("1 conflit"));
@@ -2169,6 +2264,89 @@ mod tests {
             "v4 en cours"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn assembler_deux_versions_dans_le_hud() {
+        let dir = demo_repo();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "Mise en place"]);
+        let repo = Repo::discover(&dir).unwrap();
+        for name in ["f1", "f2"] {
+            repo.create_branch(name, "main").unwrap();
+            git(&dir, &["switch", "-q", name]);
+            for v in 1..=3 {
+                std::fs::write(dir.join(format!("{name}.txt")), format!("{name} v{v}")).unwrap();
+                git(&dir, &["add", "-A"]);
+                git(
+                    &dir,
+                    &["commit", "-q", "-m", &format!("{name} version {v}")],
+                );
+            }
+            git(&dir, &["switch", "-q", "main"]);
+        }
+
+        let mut app = App::new(repo);
+        press(&mut app, KeyCode::Char('b'));
+        app.tree_selected = app.tree.iter().position(|n| n.branch.name == "f1").unwrap();
+        press(&mut app, KeyCode::Enter);
+        choose(&mut app, MenuItem::Assemble);
+        let screen = render(&app, 100, 24);
+        println!("--- Quelle version de f1 ? ---\n{screen}");
+        assert!(screen.contains("Assembler : quelle version de f1 ?"));
+
+        // f1 v2 (la plus récente est en haut : v3, puis v2).
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        // Avec f2 (seule autre branche que main : main est en haut de la liste).
+        let crate::app::Mode::AssemblePick { options, .. } = &app.mode else {
+            panic!("choix de la branche attendu");
+        };
+        let f2 = options.iter().position(|o| o.value == "f2").unwrap();
+        for _ in 0..f2 {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        // f2 v3 (en haut).
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 100, 24);
+        assert!(screen.contains("essai-f1-v2-f2-v3"), "nom proposé");
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&app, 100, 26);
+        println!("--- Aperçu de l'assemblage ---\n{screen}");
+        assert!(screen.contains("Créer la branche d'essai essai-f1-v2-f2-v3"));
+        assert!(screen.contains("✓ Aucun conflit."));
+
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(
+            app.repo.current_branch().as_deref(),
+            Some("essai-f1-v2-f2-v3")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("f1.txt")).unwrap(),
+            "f1 v2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("f2.txt")).unwrap(),
+            "f2 v3"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Dans le menu d'une branche ouvert, choisit une entrée par son nom (plutôt
+    /// que par sa position, qui change quand on ajoute des entrées).
+    fn choose(app: &mut App, item: MenuItem) {
+        let crate::app::Mode::BranchMenu { items, .. } = &app.mode else {
+            panic!("aucun menu de branche ouvert");
+        };
+        let index = items
+            .iter()
+            .position(|i| *i == item)
+            .unwrap_or_else(|| panic!("{item:?} absent du menu"));
+        for _ in 0..index {
+            press(app, KeyCode::Down);
+        }
+        press(app, KeyCode::Enter);
     }
 
     fn type_text(app: &mut App, text: &str) {

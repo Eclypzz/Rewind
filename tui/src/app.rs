@@ -128,6 +128,8 @@ pub enum MenuItem {
     Recreate,
     /// Retirer une branche supprimée de la carte.
     Forget,
+    /// Assembler une version de cette branche avec une version d'une autre.
+    Assemble,
 }
 
 impl MenuItem {
@@ -144,7 +146,7 @@ impl MenuItem {
         } else {
             items.push(MenuItem::Switch);
         }
-        items.extend([MenuItem::Create, MenuItem::Rename]);
+        items.extend([MenuItem::Create, MenuItem::Rename, MenuItem::Assemble]);
         if !is_current {
             // Fusionner cette branche dans la branche actuelle (pas dans elle-même).
             items.extend([MenuItem::Delete, MenuItem::Merge]);
@@ -165,6 +167,10 @@ pub enum InputKind {
     },
     /// Commande de test pour la recherche automatique du commit fautif.
     BisectCommand,
+    /// Nom de la branche d'essai d'un assemblage.
+    AssemblyName {
+        draft: AssemblyDraft,
+    },
 }
 
 /// Ce que l'utilisateur est en train de faire.
@@ -221,6 +227,19 @@ pub enum Mode {
     ConfirmMerge { preview: MergePreview },
     /// Confirmation avant d'abandonner une fusion en cours.
     ConfirmAbortMerge,
+    /// Assemblage de versions : choix pas à pas (version, branche, version).
+    AssemblePick {
+        stage: AssembleStage,
+        draft: AssemblyDraft,
+        options: Vec<AssembleOption>,
+        selected: usize,
+    },
+    /// Confirmation avant l'assemblage, avec l'aperçu.
+    ConfirmAssembly {
+        draft: AssemblyDraft,
+        name: String,
+        preview: MergePreview,
+    },
     /// Confirmation avant de remettre un fichier à une ancienne version.
     ConfirmFileRestore { path: String, version: FileVersion },
     /// Choix de la dernière version qui marchait, avant la recherche du commit fautif.
@@ -248,6 +267,36 @@ pub const TRASH_MENU: [&str; 3] = [
     "↺  Restaurer ses fichiers ici (aperçu, annulable)",
     "★  Garder cette ombre au-delà de 7 jours",
 ];
+
+/// Les étapes du choix d'un assemblage de versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssembleStage {
+    /// Quelle version de la première branche ?
+    FirstVersion,
+    /// Avec quelle autre branche ?
+    SecondBranch,
+    /// Quelle version de cette autre branche ?
+    SecondVersion,
+}
+
+/// Une ligne proposée pendant le choix : ce qu'on affiche, la valeur choisie
+/// (un commit ou un nom de branche) et un libellé court (« f1 v2 »).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssembleOption {
+    pub display: String,
+    pub value: String,
+    pub label: String,
+}
+
+/// Ce qui a déjà été choisi pour l'assemblage.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AssemblyDraft {
+    pub first_branch: String,
+    /// (commit, libellé) de la première version.
+    pub first: Option<(String, String)>,
+    pub second_branch: Option<String>,
+    pub second: Option<(String, String)>,
+}
 
 /// Opération longue en attente (réseau, recherche automatique). Elle peut prendre
 /// plusieurs secondes : on affiche d'abord « en cours… », puis la boucle principale
@@ -535,6 +584,12 @@ impl App {
             Mode::TrashMenu { entry, selected } => {
                 self.on_key_trash_menu(key.code, entry, selected)
             }
+            Mode::AssemblePick {
+                stage,
+                draft,
+                options,
+                selected,
+            } => self.on_key_assemble_pick(key.code, stage, draft, options, selected),
             Mode::PickGood { versions, selected } => {
                 self.on_key_pick_good(key.code, versions, selected)
             }
@@ -546,7 +601,8 @@ impl App {
             | Mode::ConfirmShadow { .. }
             | Mode::ConfirmMerge { .. }
             | Mode::ConfirmAbortMerge
-            | Mode::ConfirmFileRestore { .. }) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmFileRestore { .. }
+            | Mode::ConfirmAssembly { .. }) => self.on_key_confirm(key.code, mode),
         }
     }
 
@@ -742,6 +798,103 @@ impl App {
             Err(error) => self.flash = Some(Flash::Error(error.to_string())),
         }
         self.refresh();
+    }
+
+    /// Prépare une étape du choix d'un assemblage : versions d'une branche, ou
+    /// liste des autres branches.
+    fn open_assemble_stage(&mut self, stage: AssembleStage, draft: AssemblyDraft, branch: &str) {
+        let options: Vec<AssembleOption> = match stage {
+            AssembleStage::SecondBranch => self
+                .tree
+                .iter()
+                .filter(|n| n.archived.is_none() && n.branch.name != draft.first_branch)
+                .map(|n| AssembleOption {
+                    display: n.branch.name.clone(),
+                    value: n.branch.name.clone(),
+                    label: n.branch.name.clone(),
+                })
+                .collect(),
+            AssembleStage::FirstVersion | AssembleStage::SecondVersion => self
+                .repo
+                .branch_versions(branch, VERSIONS_LIMIT)
+                .unwrap_or_default()
+                .into_iter()
+                .rev() // la plus récente en haut
+                .map(|v| AssembleOption {
+                    display: format!("v{}  {}  {}", v.number, v.short, v.subject),
+                    value: v.commit,
+                    label: format!("{branch} v{}", v.number),
+                })
+                .collect(),
+        };
+        if options.is_empty() {
+            self.flash = Some(Flash::Error(match stage {
+                AssembleStage::SecondBranch => "Il faut une autre branche pour assembler.".into(),
+                _ => format!("{branch} n'a pas encore de version propre à assembler."),
+            }));
+            return;
+        }
+        self.mode = Mode::AssemblePick {
+            stage,
+            draft,
+            options,
+            selected: 0,
+        };
+    }
+
+    fn on_key_assemble_pick(
+        &mut self,
+        code: KeyCode,
+        stage: AssembleStage,
+        mut draft: AssemblyDraft,
+        options: Vec<AssembleOption>,
+        selected: usize,
+    ) {
+        if let Some(selected) = Self::step(selected, options.len(), code) {
+            self.mode = Mode::AssemblePick {
+                stage,
+                draft,
+                options,
+                selected,
+            };
+            return;
+        }
+        if !matches!(code, KeyCode::Enter | KeyCode::Char(' ')) {
+            if !matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
+                self.mode = Mode::AssemblePick {
+                    stage,
+                    draft,
+                    options,
+                    selected,
+                };
+            }
+            return;
+        }
+        let choice = options[selected].clone();
+        match stage {
+            AssembleStage::FirstVersion => {
+                draft.first = Some((choice.value, choice.label));
+                self.open_assemble_stage(AssembleStage::SecondBranch, draft, "");
+            }
+            AssembleStage::SecondBranch => {
+                draft.second_branch = Some(choice.value.clone());
+                self.open_assemble_stage(AssembleStage::SecondVersion, draft, &choice.value);
+            }
+            AssembleStage::SecondVersion => {
+                draft.second = Some((choice.value, choice.label));
+                // Nom proposé : « essai-f1-v2-f2-v3 ».
+                let name = format!(
+                    "essai-{}-{}",
+                    draft.first.as_ref().map_or("", |(_, l)| l.as_str()),
+                    draft.second.as_ref().map_or("", |(_, l)| l.as_str())
+                )
+                .replace(' ', "-");
+                self.mode = Mode::Input {
+                    kind: InputKind::AssemblyName { draft },
+                    text: name,
+                };
+            }
+        }
     }
 
     /// Ouvre l'historique du fichier sélectionné (touche v dans la vue des fichiers).
@@ -1244,6 +1397,13 @@ impl App {
                     }
                 }
                 MenuItem::Delete => self.mode = Mode::ConfirmDelete { branch },
+                MenuItem::Assemble => {
+                    let draft = AssemblyDraft {
+                        first_branch: branch.clone(),
+                        ..AssemblyDraft::default()
+                    };
+                    self.open_assemble_stage(AssembleStage::FirstVersion, draft, &branch);
+                }
                 MenuItem::Recreate => {
                     let result = self.repo.restore_archived(&branch);
                     self.after_action(result);
@@ -1302,6 +1462,27 @@ impl App {
             KeyCode::Esc => self.flash = Some(Flash::Success("Saisie abandonnée.".into())),
             KeyCode::Enter => {
                 let value = text.trim();
+                if let InputKind::AssemblyName { draft } = &kind {
+                    let (Some((first, first_label)), Some((second, second_label))) =
+                        (&draft.first, &draft.second)
+                    else {
+                        return;
+                    };
+                    match self
+                        .repo
+                        .assembly_preview(first, first_label, second, second_label)
+                    {
+                        Ok(preview) => {
+                            self.mode = Mode::ConfirmAssembly {
+                                draft: draft.clone(),
+                                name: value.to_string(),
+                                preview,
+                            }
+                        }
+                        Err(error) => self.flash = Some(Flash::Error(error.to_string())),
+                    }
+                    return;
+                }
                 if kind == InputKind::BisectCommand {
                     if value.is_empty() {
                         self.mode = Mode::Input { kind, text };
@@ -1314,7 +1495,9 @@ impl App {
                     InputKind::Commit => self.repo.commit(value),
                     InputKind::CreateBranch { from } => self.repo.create_branch(value, from),
                     InputKind::RenameBranch { old } => self.repo.rename_branch(old, value),
-                    InputKind::BisectCommand => unreachable!("traité juste au-dessus"),
+                    InputKind::BisectCommand | InputKind::AssemblyName { .. } => {
+                        unreachable!("traités juste au-dessus")
+                    }
                 };
                 if let (Ok(_), InputKind::CreateBranch { .. } | InputKind::RenameBranch { .. }) =
                     (&result, &kind)
@@ -1365,6 +1548,21 @@ impl App {
                     // résolution s'ouvre au rafraîchissement.
                     Mode::ConfirmMerge { preview } => {
                         self.repo.merge_with_conflicts(&preview.source)
+                    }
+                    Mode::ConfirmAssembly { draft, name, .. } => {
+                        match (&draft.first, &draft.second) {
+                            (Some((first, first_label)), Some((second, second_label))) => {
+                                self.repo.assemble(
+                                    name,
+                                    &draft.first_branch,
+                                    first,
+                                    first_label,
+                                    second,
+                                    second_label,
+                                )
+                            }
+                            _ => return,
+                        }
                     }
                     Mode::ConfirmFileRestore { path, version } => {
                         self.repo.restore_file_version(path, version)

@@ -210,7 +210,7 @@ impl Repo {
     }
 
     /// Ce que rewind retient de la fusion en cours (`.git/rewind/merge`).
-    fn save_merge_info(
+    pub(crate) fn save_merge_info(
         &self,
         source: &str,
         target: &str,

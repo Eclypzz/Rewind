@@ -150,7 +150,7 @@ Scénarios couverts par des tests automatisés :
 - **V1** ✅ : HUD, actions de base, chronologie et annulation, arbre des branches
 - **V1.5** ✅ (hors « plus tard ») : mémoire locale (branches fantômes, sauvegardes
   automatiques, corbeille)
-- **V2** (en cours) : voyager dans le temps et comprendre (détail ci-dessous)
+- **V2** ✅ : voyager dans le temps et comprendre (détail ci-dessous)
 - **V3** : IA (détail ci-dessous)
 - **V4** : interface graphique Tauri branchée sur le même `core`, avec la carte
   du projet en vrai graphique (bulles, liens courbes)
@@ -191,7 +191,28 @@ Scénarios couverts par des tests automatisés :
   de rewind, et reprend après une fermeture.
 - ✅ **Pull quand les deux côtés ont avancé** : il fusionne le distant (et ouvre la
   résolution s'il y a des conflits).
-- ⏳ Les autres chantiers de la V2.
+- ✅ **Versions d'un fichier** : historique d'un seul fichier (suit les renommages), barre
+  de temps (●──●──◉), ce que chaque version a changé (diff), retour du fichier à une
+  version sans toucher aux autres (annulable). Touche `v` sur un fichier.
+- ✅ **Cycle de vie** : « fusionnée dans <parent> » dans l'arbre (fusion en avance rapide
+  comprise) ; une branche supprimée reste sur la carte en fantôme (fusionnée ou
+  abandonnée), avec recréation ou retrait de la carte.
+- ✅ **Assemblage de versions** : « F1 v2 + F2 v3 » sur une branche d'essai rattachée à F1,
+  avec aperçu ; branches d'origine intactes ; annulable d'un coup ; conflits → résolution.
+- ✅ **Rebase annulable** : aperçu (commits rejoués, conflits probables, commits déjà
+  envoyés) ; un rebase qui s'arrêterait sur un conflit est refusé sans rien toucher.
+
+**Limites assumées de la V2** :
+- Diffs : on voit ce que chaque version d'un fichier a changé par rapport à la précédente ;
+  comparer deux versions quelconques n'est pas encore proposé.
+- La branche fusionnée « disparue » n'est détectée que si elle est supprimée avec rewind
+  (une suppression faite ailleurs envoie seulement son ombre en corbeille).
+- Recherche du commit fautif : sur les commits « principaux » de la branche (premier parent).
+- Rebase : pas de résolution de conflits commit par commit (une fusion est proposée).
+- Assemblage : Git combine le texte ; la vérification que tout fonctionne ensemble est
+  à faire par les tests (et l'aide de l'IA en V3).
+
+**La V2 est terminée.**
 
 ### Idée — Notes liées aux fichiers et documentation vivante
 

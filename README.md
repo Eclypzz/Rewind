@@ -37,7 +37,10 @@ rewind part d'une règle simple :
 | **Résoudre les conflits** | Pour chaque conflit, ta version et la leur côte à côte ; par fichier : garder la tienne, la leur, ou ta propre correction. Abandonner remet tout comme avant ; une fusion terminée s'annule d'un coup. Le pull fusionne aussi quand les deux côtés ont avancé |
 | **Trouver le commit fautif** | « Ça marche ? oui / non » : rewind cherche par dichotomie le commit qui a cassé quelque chose (100 commits ≈ 7 essais), ou le trouve seul en lançant une commande de test comme `cargo test` |
 | **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée reste 7 jours en corbeille |
-| **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune |
+| **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune ; « fusionnée dans main » ; une branche supprimée reste sur la carte, recréable |
+| **Versions d'un fichier** | La barre de temps d'un seul fichier (même renommé), ce que chaque version a changé, et le retour à n'importe quelle version sans toucher aux autres |
+| **Assembler des versions** | « La fonctionnalité 1 en version 2 avec la fonctionnalité 2 en version 3 » : combinées sur une branche d'essai, après un aperçu, sans toucher aux branches d'origine |
+| **Rebase annulable** | Rejouer sa branche par-dessus une autre, après un aperçu ; refusé sans rien toucher s'il butait sur un conflit |
 | **Aperçus** | Avant chaque retour en arrière et chaque envoi : ce qui va changer, fichier par fichier |
 
 ## Installation
@@ -85,9 +88,10 @@ rewind s'utilise au clavier ; la souris marche aussi dans l'arbre (clic, clic dr
 | `espace` | Indexer le fichier, ou le retirer du commit |
 | `a` | Tout indexer |
 | `c` | Commit |
+| `v` | Versions du fichier choisi : `←` `→` pour voyager, `Entrée` pour y revenir |
 | `u` | Annuler la dernière action (encore `u` : la rétablir) |
 | `t` | Chronologie ; `⇥` passe aux onglets historique Git, sauvegardes auto et corbeille |
-| `b` | Arbre des branches ; `Entrée` ou clic droit ouvre le menu d'une branche (dont « Trouver le commit qui a cassé… » pour la branche actuelle) |
+| `b` | Arbre des branches ; `Entrée` ou clic droit ouvre le menu d'une branche : aller dessus, créer, renommer, supprimer, fusionner, rebaser, assembler des versions, trouver le commit qui a cassé… |
 | `o` / `n` / `a` | Pendant la recherche du commit fautif : ça marche / c'est cassé / mode automatique (`Échap` abandonne) |
 | `f` / `p` / `P` | Actualiser le distant / récupérer (pull) / envoyer (push) |
 | `m` / `l` / `e` / `t` | Pendant une fusion avec conflits : garder ma version / la leur / ma correction ; terminer (`Échap` abandonne) |
@@ -209,9 +213,10 @@ Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/dem
 - **V1** ✅ HUD, actions annulables, chronologie, récupération, arbre des branches, pull et push
 - **V1.5** ✅ Mémoire locale : sauvegardes automatiques du travail jamais commité
   (à venir : protection quand rewind est fermé, stockage hors du dépôt)
-- **V2** (en cours) Voyager dans le temps : ✅ recherche du commit qui a cassé quelque
-  chose, ✅ merge avec aperçu, ✅ résolution des conflits ; à venir : historique d'un
-  fichier, cycle de vie des branches, assemblage de versions
+- **V2** ✅ Voyager dans le temps : recherche du commit qui a cassé quelque chose, merge
+  avec aperçu, résolution des conflits, versions d'un fichier, cycle de vie des branches,
+  assemblage de versions, rebase annulable
+- **À venir** : notes liées aux fichiers et documentation vivante, HUD entièrement cliquable
 - **V3** IA : messages de commit, explications, aide aux conflits
 - **V4** Interface graphique, sur le même `core`
 

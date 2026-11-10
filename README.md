@@ -153,3 +153,7 @@ Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/dem
 - **V4** Interface graphique, sur le même `core`
 
 Le détail est dans [`SCOPE.md`](SCOPE.md).
+
+## Licence
+
+[MIT](LICENSE)

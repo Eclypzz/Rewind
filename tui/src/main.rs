@@ -1,6 +1,8 @@
 //! Point d'entrée de rewind : `rewind [dossier]`.
 
 mod app;
+#[cfg(test)]
+mod demo;
 mod ui;
 
 use std::env;

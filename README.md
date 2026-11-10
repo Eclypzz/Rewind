@@ -1,2 +1,155 @@
 # rewind
-Because git sucks
+
+> *Because git sucks.* Ou plutôt : parce que Git ne devrait pas faire peur.
+
+**rewind** est un HUD Git dans le terminal, écrit en Rust. Il simplifie les commandes
+de tous les jours, rend **chaque action annulable**, et donne une **vue aérienne du
+projet** : ses fonctionnalités (branches), leurs versions et leur histoire.
+
+![Démo de rewind](docs/demo.svg)
+
+*Cette démo est générée par le code : un scénario pilote rewind sur un vrai dépôt,
+et chaque écran est capturé (voir [Régénérer la démo](#régénérer-la-démo)).*
+
+---
+
+## Pourquoi
+
+Avec Git, on finit tous par se perdre : un mauvais commit, un `reset --hard` de trop,
+une branche supprimée, des fonctionnalités qui ne marchent plus sans savoir depuis
+quand. Revenir en arrière est possible, mais il faut connaître le reflog, les refs,
+les options obscures… au pire moment.
+
+rewind part d'une règle simple :
+
+> **Aucune action faite avec rewind ne doit pouvoir faire perdre du travail.**
+
+## Ce que fait rewind
+
+| | |
+|---|---|
+| **HUD** | Branche, avance et retard sur le distant, fichiers prêts à commit, modifiés et non suivis, mis à jour en continu |
+| **Actions simples** | Indexer, retirer, commit, créer / changer / renommer / supprimer une branche, fetch, pull, push |
+| **Tout est annulable** | `u` annule la dernière action ; l'appuyer de nouveau la rétablit |
+| **Chronologie** | Toutes les actions passées ; revenir juste avant n'importe laquelle, avec un aperçu |
+| **Récupération** | L'historique Git (reflog) traduit en français : un commit effacé par une commande tapée ailleurs est signalé « perdu » et récupérable |
+| **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune |
+| **Aperçus** | Avant chaque retour en arrière et chaque envoi : ce qui va changer, fichier par fichier |
+
+## Installation
+
+Il faut [Rust](https://rustup.rs) (une version stable récente) et
+[Git](https://git-scm.com) 2.31 ou plus récent.
+
+```bash
+git clone https://github.com/Eclypzz/rewind.git
+cd rewind
+cargo install --path tui
+```
+
+Puis, dans n'importe quel dépôt Git :
+
+```bash
+rewind
+```
+
+Ou sans installer, depuis le dossier du projet : `cargo run -p rewind -- <dossier du dépôt>`.
+
+## Utilisation
+
+rewind s'utilise au clavier ; la souris marche aussi dans l'arbre (clic, clic droit, molette).
+
+| Touche | Action |
+|---|---|
+| `↑` `↓` / `⇥` | Choisir un fichier / changer de panneau |
+| `espace` | Indexer le fichier, ou le retirer du commit |
+| `a` | Tout indexer |
+| `c` | Commit |
+| `u` | Annuler la dernière action (encore `u` : la rétablir) |
+| `t` | Chronologie ; `⇥` bascule sur l'historique Git |
+| `b` | Arbre des branches ; `Entrée` ou clic droit ouvre le menu d'une branche |
+| `f` / `p` / `P` | Actualiser le distant / récupérer (pull) / envoyer (push) |
+| `q` | Quitter |
+
+## Comment ça marche
+
+### Les snapshots
+
+Avant chaque action, rewind prend un **snapshot** : il photographie HEAD, les
+branches locales, l'index et tout le dossier de travail (fichiers non suivis
+compris), **sans toucher aux fichiers**. Tout est stocké en objets Git ordinaires,
+dans un commit caché :
+
+```text
+refs/rewind/snapshots/<id>
+  └─ commit « snapshot »   (arbre = dossier de travail, message = métadonnées)
+       ├─ parent : commit « index »   (arbre = index)
+       ├─ parent : ancien HEAD
+       └─ parents : le dernier commit de chaque branche locale
+```
+
+Les parents gardent ces commits en vie : tant que le snapshot existe, Git ne peut
+pas effacer le travail d'une branche supprimée. Annuler, c'est restaurer le snapshot
+pris juste avant l'action ; et comme la restauration est elle-même une action
+protégée, on peut toujours revenir au présent.
+
+L'arbre du dossier de travail est calculé sur une **copie temporaire de l'index**
+(`GIT_INDEX_FILE`) : le vrai index de l'utilisateur n'est jamais modifié.
+
+### La filiation des branches
+
+Git ne sait pas qu'une branche est « née » d'une autre. rewind note cette filiation
+quand il crée une branche, et la déduit sinon de la trace « Created from » du reflog.
+C'est ce qui permet de dessiner la carte du projet.
+
+### Ce qui n'est pas annulable
+
+- **Un push** : d'autres personnes ont pu récupérer les commits envoyés. rewind
+  affiche un aperçu et le dit clairement avant de confirmer.
+- **Les fichiers ignorés** par `.gitignore` ne sont pas sauvegardés.
+
+Les snapshots restent **locaux** : un `git push` normal n'envoie pas `refs/rewind/`.
+Ils peuvent contenir le contenu de tes fichiers non commités, secrets compris.
+
+## Architecture
+
+```text
+rewind/
+├── core/   toute la logique Git, sans affichage (crate rewind-core)
+└── tui/    l'interface dans le terminal (Ratatui), qui appelle core
+```
+
+rewind pilote le programme `git` installé plutôt qu'une bibliothèque : le
+comportement est celui que l'utilisateur connaît, et l'authentification est gérée
+par Git. Le `core` ne sait rien de l'affichage, pour qu'une interface graphique
+puisse s'y brancher plus tard.
+
+## Tests
+
+```bash
+cargo test --workspace
+```
+
+Les tests du `core` créent de **vrais dépôts temporaires**, et même un dépôt distant
+avec deux clones qui jouent deux développeurs, Alice et Bob. Ceux de l'interface
+dessinent le HUD dans un terminal virtuel et vérifient l'écran, clavier et souris
+compris.
+
+### Régénérer la démo
+
+```bash
+cargo test -p rewind -- --ignored generer_la_demo
+```
+
+Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/demo.svg`.
+
+## Feuille de route
+
+- **V1** ✅ HUD, actions annulables, chronologie, récupération, arbre des branches, pull et push
+- **V1.5** Mémoire locale : sauvegardes automatiques du travail jamais commité
+- **V2** Voyager dans le temps : historique d'un fichier, recherche du commit qui a
+  cassé quelque chose (bisect visuel), merge avec aperçu, assemblage de versions
+- **V3** IA : messages de commit, explications, aide aux conflits
+- **V4** Interface graphique, sur le même `core`
+
+Le détail est dans [`SCOPE.md`](SCOPE.md).

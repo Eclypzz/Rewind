@@ -4,9 +4,14 @@
 //! L'interface (le crate `tui`) ne fait qu'appeler ce module : ça permettra
 //! plus tard de brancher une interface graphique sur le même code.
 
+mod actions;
 mod git;
+mod journal;
+mod snapshot;
 mod status;
 
 // `pub use` rend ces types accessibles directement via `rewind_core::Repo`, etc.
 pub use git::{GitError, Repo};
+pub use journal::JournalEntry;
+pub use snapshot::Snapshot;
 pub use status::{BranchInfo, Change, EntryKind, FileEntry, RepoStatus};

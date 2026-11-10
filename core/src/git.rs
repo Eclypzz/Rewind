@@ -26,6 +26,10 @@ pub enum GitError {
     CommandFailed { command: String, stderr: String },
     /// La réponse de Git n'a pas pu être interprétée.
     Parse(String),
+    /// rewind refuse l'action, pour protéger le travail de l'utilisateur.
+    Refused(String),
+    /// Erreur de lecture ou d'écriture d'un fichier.
+    Io(String),
 }
 
 // `Display` définit comment l'erreur s'affiche pour un humain (avec `{}`).
@@ -41,14 +45,21 @@ impl fmt::Display for GitError {
             GitError::CommandFailed { command, stderr } => {
                 write!(f, "La commande « {command} » a échoué : {stderr}")
             }
-            GitError::Parse(detail) => {
-                write!(f, "Réponse de Git inattendue : {detail}")
-            }
+            GitError::Parse(detail) => write!(f, "Réponse de Git inattendue : {detail}"),
+            GitError::Refused(reason) => write!(f, "{reason}"),
+            GitError::Io(detail) => write!(f, "Erreur de fichier : {detail}"),
         }
     }
 }
 
 impl std::error::Error for GitError {}
+
+// Permet d'utiliser `?` sur une erreur de fichier : elle est convertie automatiquement.
+impl From<std::io::Error> for GitError {
+    fn from(e: std::io::Error) -> Self {
+        GitError::Io(e.to_string())
+    }
+}
 
 /// Un dépôt Git ouvert par rewind.
 pub struct Repo {
@@ -62,7 +73,10 @@ impl Repo {
     /// `&Path` est un *emprunt* : la fonction lit le chemin sans en devenir
     /// propriétaire, l'appelant le garde.
     pub fn discover(start: &Path) -> Result<Self, GitError> {
-        match run_git(start, &["rev-parse", "--show-toplevel"]) {
+        let args = ["rev-parse", "--show-toplevel"];
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(start).args(args);
+        match execute(cmd, &args) {
             Ok(output) => Ok(Repo {
                 root: PathBuf::from(output.trim()),
             }),
@@ -87,9 +101,28 @@ impl Repo {
             .unwrap_or_else(|| self.root.display().to_string())
     }
 
+    /// Prépare une commande `git -C <racine> <args...>` sans la lancer.
+    /// Utile quand on veut ajouter des variables d'environnement avant.
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(&self.root)
+            .args(args)
+            // Empêche `git status` de poser des verrous : rewind rafraîchit souvent,
+            // il ne doit pas gêner une commande Git lancée en parallèle.
+            .env("GIT_OPTIONAL_LOCKS", "0");
+        cmd
+    }
+
     /// Lance une commande Git dans ce dépôt et renvoie ce qu'elle affiche.
     pub fn run(&self, args: &[&str]) -> Result<String, GitError> {
-        run_git(&self.root, args)
+        execute(self.command(args), args)
+    }
+
+    /// Chemin absolu d'un fichier interne de Git (dans le dossier `.git`).
+    pub(crate) fn git_path(&self, name: &str) -> Result<PathBuf, GitError> {
+        let output = self.run(&["rev-parse", "--path-format=absolute", "--git-path", name])?;
+        Ok(PathBuf::from(output.trim()))
     }
 
     /// Lit l'état actuel du dépôt : branche, fichiers modifiés, etc.
@@ -102,30 +135,24 @@ impl Repo {
     }
 }
 
-/// Exécute `git -C <dossier> <args...>` et récupère la sortie standard.
-fn run_git(dir: &Path, args: &[&str]) -> Result<String, GitError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        // Empêche `git status` de poser des verrous : rewind rafraîchit souvent,
-        // il ne doit pas gêner une commande Git lancée en parallèle.
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .map_err(|e| {
-            if e.kind() == ErrorKind::NotFound {
-                GitError::GitNotFound
-            } else {
-                GitError::CommandFailed {
-                    command: format!("git {}", args.join(" ")),
-                    stderr: e.to_string(),
-                }
+/// Lance une commande Git déjà préparée et récupère sa sortie standard.
+/// `args` sert uniquement à écrire un message d'erreur lisible.
+pub(crate) fn execute(mut cmd: Command, args: &[&str]) -> Result<String, GitError> {
+    let describe = || format!("git {}", args.join(" "));
+    let output = cmd.output().map_err(|e| {
+        if e.kind() == ErrorKind::NotFound {
+            GitError::GitNotFound
+        } else {
+            GitError::CommandFailed {
+                command: describe(),
+                stderr: e.to_string(),
             }
-        })?;
+        }
+    })?;
 
     if !output.status.success() {
         return Err(GitError::CommandFailed {
-            command: format!("git {}", args.join(" ")),
+            command: describe(),
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });
     }

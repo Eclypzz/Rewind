@@ -109,8 +109,13 @@ impl eframe::App for RewindApp {
         if let Some(next) = next {
             self.screen = next;
         }
-        // Se redessiner régulièrement, même sans geste : rafraîchissement et sauvegarde auto.
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        // Se redessiner régulièrement, même sans geste : rafraîchissement et sauvegarde
+        // auto. Pendant une relecture en arrière-plan, on repasse plus souvent pour
+        // afficher son résultat dès qu'il arrive.
+        let loading =
+            matches!(&self.screen, Screen::Workspace(ws) if ws.is_loading() || ws.is_acting());
+        let delay = if loading { 100 } else { 1000 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(delay));
     }
 }
 

@@ -87,6 +87,10 @@ pub(crate) fn hidden_command(program: &str) -> Command {
 }
 
 /// Un dépôt Git ouvert par rewind.
+///
+/// `Clone` : une copie ne coûte qu'un chemin ; l'application graphique en donne une
+/// au fil d'exécution qui relit le dépôt en arrière-plan.
+#[derive(Debug, Clone)]
 pub struct Repo {
     /// Dossier racine du dépôt (celui qui contient `.git`).
     root: PathBuf,

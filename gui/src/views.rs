@@ -547,17 +547,7 @@ fn run_branch_action(ws: &mut Workspace, name: &str, what: &str) {
                 branch: name.to_string(),
             })
         }
-        "recreer" => {
-            let result = ws.repo.restore_archived(name);
-            ws.notice = Some(match result {
-                Ok(text) => crate::state::Notice { ok: true, text },
-                Err(e) => crate::state::Notice {
-                    ok: false,
-                    text: e.to_string(),
-                },
-            });
-            ws.refresh();
-        }
+        "recreer" => ws.restore_archived(name),
         _ => {}
     }
 }

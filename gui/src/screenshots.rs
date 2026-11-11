@@ -47,10 +47,14 @@ fn capturer_l_interface() {
 
     // Quelques actions, pour que la chronologie ne soit pas vide.
     let mut workspace = Workspace::new(Repo::discover(&dir).unwrap());
+    // Les actions tournent en arrière-plan : on attend chacune.
     workspace.stage_all();
+    workspace.wait_until_idle();
     workspace.undo();
+    workspace.wait_until_idle();
     let entry = workspace.repo.status().unwrap().files[0].clone();
     workspace.toggle_file(&entry, false);
+    workspace.wait_until_idle();
     workspace.select_branch("connexion");
 
     for (page, name) in [
@@ -61,6 +65,8 @@ fn capturer_l_interface() {
         let ws = Workspace::new(Repo::discover(&dir).unwrap());
         let mut ws = ws;
         ws.select_branch("connexion");
+        // Les versions arrivent en arrière-plan : la capture attend une relecture complète.
+        ws.refresh();
         capture(ws, page, &docs.join(name));
         println!("Capture écrite : {}", docs.join(name).display());
     }

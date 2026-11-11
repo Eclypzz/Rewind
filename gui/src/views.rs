@@ -8,7 +8,7 @@ use eframe::egui::{
     self, epaint::CubicBezierShape, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2,
     RichText, Sense, Stroke, Vec2,
 };
-use rewind_core::{Change, FileEntry, RestorePreview};
+use rewind_core::{Change, ConflictFile, FileEntry, MergeState, RestorePreview, Side};
 
 use crate::state::{relative_time, Chooser, Dialog, Page, Workspace};
 use crate::theme::*;
@@ -127,6 +127,7 @@ pub fn workspace(ctx: &egui::Context, ws: &mut Workspace) -> bool {
             Page::Files => files_page(ui, ws),
             Page::Tree => tree_page(ui, ws),
             Page::Timeline => timeline_page(ui, ws),
+            Page::Conflicts => conflicts_page(ui, ws),
         });
 
     dialogs(ctx, ws);
@@ -193,14 +194,22 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace) -> bool {
             }
         });
     });
-    if ws.merge_in_progress {
-        ui.label(
-            RichText::new(
-                "⚠ Une fusion avec des conflits est en cours : résous-la dans le terminal \
-                 (commande rewind) pour l'instant.",
-            )
-            .color(YELLOW),
-        );
+    if let Some(merge) = &ws.merge {
+        if ws.page != Page::Conflicts {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "⚠ Fusion de {} en cours : {} conflit(s) à résoudre.",
+                        merge.source,
+                        merge.conflicts.len()
+                    ))
+                    .color(YELLOW),
+                );
+                if ui.button("Résoudre les conflits").clicked() {
+                    ws.page = Page::Conflicts;
+                }
+            });
+        }
     }
     change_repo
 }
@@ -211,7 +220,12 @@ fn navigation(ui: &mut egui::Ui, ws: &mut Workspace) {
         (Page::Files, "📄  Fichiers"),
         (Page::Tree, "🌳  Arbre du projet"),
         (Page::Timeline, "🕘  Chronologie"),
+        (Page::Conflicts, "⚠  Conflits"),
     ] {
+        // La page des conflits n'existe que pendant une fusion.
+        if page == Page::Conflicts && ws.merge.is_none() {
+            continue;
+        }
         let selected = ws.page == page;
         let button = egui::Button::new(RichText::new(label).size(15.0))
             .fill(if selected {
@@ -668,6 +682,180 @@ fn timeline_page(ui: &mut egui::Ui, ws: &mut Workspace) {
     }
 }
 
+// ------------------------------------------------------------------ Conflits
+
+/// La résolution d'une fusion : chaque fichier en conflit, ses deux versions côte
+/// à côte, et un bouton par décision.
+fn conflicts_page(ui: &mut egui::Ui, ws: &mut Workspace) {
+    // Une copie : on lit la fusion tout en appelant des actions qui modifient `ws`.
+    let Some(merge) = ws.merge.clone() else {
+        ui.label(RichText::new("Aucune fusion en cours.").color(DIM));
+        return;
+    };
+    ui.label(
+        RichText::new(format!("Fusion de {} dans {}", merge.source, merge.target))
+            .size(18.0)
+            .strong(),
+    );
+    ui.label(
+        RichText::new(
+            "Les deux branches ont modifié les mêmes lignes : Git ne peut pas choisir à ta \
+             place. Pour chaque fichier, garde une version, ou corrige-le toi-même.",
+        )
+        .color(DIM),
+    );
+    ui.add_space(8.0);
+
+    let mut chosen: Option<(String, ConflictChoice)> = None;
+    egui::ScrollArea::vertical()
+        .max_height(ui.available_height() - 60.0)
+        .show(ui, |ui| {
+            if merge.conflicts.is_empty() {
+                ui.label(
+                    RichText::new("✔ Tous les conflits sont résolus : tu peux terminer la fusion.")
+                        .size(16.0)
+                        .color(GREEN),
+                );
+            }
+            for file in &merge.conflicts {
+                if let Some(choice) = conflict_card(ui, &merge, file) {
+                    chosen = Some((file.path.clone(), choice));
+                }
+                ui.add_space(8.0);
+            }
+            if !merge.resolved.is_empty() {
+                ui.label(
+                    RichText::new(format!("Déjà résolus : {}", merge.resolved.join(", ")))
+                        .color(DIM),
+                );
+            }
+        });
+
+    ui.separator();
+    ui.horizontal(|ui| {
+        let finish = egui::Button::new(RichText::new("✔ Terminer la fusion").strong())
+            .fill(GREEN.gamma_multiply(0.3));
+        if ui.add_enabled(merge.conflicts.is_empty(), finish).clicked() {
+            ws.merge_continue();
+        }
+        if ui.button("Abandonner la fusion").clicked() {
+            ws.dialog = Some(Dialog::AbortMerge);
+        }
+    });
+
+    match chosen {
+        Some((path, ConflictChoice::Keep(side))) => ws.resolve_conflict(&path, side),
+        Some((path, ConflictChoice::Open)) => ws.open_file(&path),
+        Some((path, ConflictChoice::Fixed)) => ws.mark_resolved(&path),
+        None => {}
+    }
+}
+
+/// Ce que l'utilisateur décide pour un fichier en conflit.
+enum ConflictChoice {
+    Keep(Side),
+    Open,
+    Fixed,
+}
+
+/// Le nombre maximum d'endroits en conflit montrés par fichier.
+const HUNKS_SHOWN: usize = 3;
+
+/// Un fichier en conflit : ses deux versions côte à côte et les boutons de décision.
+fn conflict_card(
+    ui: &mut egui::Ui,
+    merge: &MergeState,
+    file: &ConflictFile,
+) -> Option<ConflictChoice> {
+    let mut choice = None;
+    egui::Frame::default()
+        .fill(PANEL)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(12.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(&file.path).size(16.0).strong().color(RED));
+            if file.hunks.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "Supprimé d'un côté, modifié de l'autre : choisis la version à garder.",
+                    )
+                    .color(DIM),
+                );
+            } else {
+                ui.label(
+                    RichText::new(format!("{} endroit(s) en conflit", file.hunks.len())).color(DIM),
+                );
+            }
+            for hunk in file.hunks.iter().take(HUNKS_SHOWN) {
+                ui.add_space(4.0);
+                // `columns` : deux colonnes de même largeur, comme un comparateur.
+                ui.columns(2, |columns| {
+                    hunk_side(
+                        &mut columns[0],
+                        &format!("Ta version ({})", merge.target),
+                        &hunk.ours,
+                        BLUE,
+                    );
+                    hunk_side(
+                        &mut columns[1],
+                        &format!("Leur version ({})", merge.source),
+                        &hunk.theirs,
+                        MAUVE,
+                    );
+                });
+            }
+            if file.hunks.len() > HUNKS_SHOWN {
+                ui.label(
+                    RichText::new(format!(
+                        "… et {} autre(s) endroit(s)",
+                        file.hunks.len() - HUNKS_SHOWN
+                    ))
+                    .color(DIM),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Garder ma version").clicked() {
+                    choice = Some(ConflictChoice::Keep(Side::Ours));
+                }
+                if ui.button("Garder leur version").clicked() {
+                    choice = Some(ConflictChoice::Keep(Side::Theirs));
+                }
+                ui.separator();
+                if ui.button("Ouvrir pour corriger").clicked() {
+                    choice = Some(ConflictChoice::Open);
+                }
+                if ui
+                    .button("C'est corrigé")
+                    .on_hover_text("Après avoir corrigé le fichier et retiré les marqueurs <<<<<<<")
+                    .clicked()
+                {
+                    choice = Some(ConflictChoice::Fixed);
+                }
+            });
+        });
+    choice
+}
+
+/// Une version d'un endroit en conflit, en police à chasse fixe.
+fn hunk_side(ui: &mut egui::Ui, title: &str, lines: &[String], color: Color32) {
+    ui.label(RichText::new(title).strong().color(color));
+    egui::Frame::default()
+        .fill(BACKGROUND)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let text = if lines.is_empty() {
+                "(rien : ces lignes sont supprimées)".to_string()
+            } else {
+                lines.join("\n")
+            };
+            ui.label(RichText::new(text).monospace());
+        });
+}
+
 // ------------------------------------------------------------------ Fenêtres
 
 /// Les fenêtres de confirmation, centrées par-dessus la page.
@@ -763,20 +951,29 @@ fn dialogs(ctx: &egui::Context, ws: &mut Workspace) {
         Dialog::Merge { preview } => {
             window("Fusionner ?").show(ctx, |ui| {
                 ui.label(
-                    RichText::new(format!("Fusionner {} dans {} ?", preview.source, preview.target))
-                        .strong(),
+                    RichText::new(format!(
+                        "Fusionner {} dans {} ?",
+                        preview.source, preview.target
+                    ))
+                    .strong(),
                 );
-                ui.label(RichText::new(format!("{} commit(s) apporté(s) :", preview.commits.len())).color(DIM));
+                ui.label(
+                    RichText::new(format!("{} commit(s) apporté(s) :", preview.commits.len()))
+                        .color(DIM),
+                );
                 for subject in preview.commits.iter().rev().take(6) {
                     ui.label(RichText::new(format!("  + {subject}")).color(GREEN));
                 }
-                ui.label(RichText::new(format!("{} fichier(s) modifié(s)", preview.changes.len())).color(DIM));
+                ui.label(
+                    RichText::new(format!("{} fichier(s) modifié(s)", preview.changes.len()))
+                        .color(DIM),
+                );
                 if preview.conflicts.is_empty() {
                     ui.label(RichText::new("✔ Aucun conflit").color(GREEN));
                 } else {
                     ui.label(
                         RichText::new(format!(
-                            "⚠ {} conflit(s) : {}. Leur résolution se fait dans le terminal pour l'instant.",
+                            "⚠ {} conflit(s) : {}. Tu les résoudras ici, fichier par fichier.",
                             preview.conflicts.len(),
                             preview.conflicts.join(", ")
                         ))
@@ -817,6 +1014,27 @@ fn dialogs(ctx: &egui::Context, ws: &mut Workspace) {
                 }
             });
             Dialog::Push { preview }
+        }
+        Dialog::AbortMerge => {
+            window("Abandonner la fusion ?").show(ctx, |ui| {
+                ui.label("Abandonner la fusion ?");
+                ui.label(
+                    RichText::new(
+                        "Tout revient exactement comme avant de la lancer, \
+                         y compris les conflits déjà résolus.",
+                    )
+                    .color(DIM),
+                );
+                match yes_no(ui, "Abandonner") {
+                    Some(true) => {
+                        keep = false;
+                        ws.merge_abort();
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            });
+            Dialog::AbortMerge
         }
     };
     if keep && ws.dialog.is_none() {

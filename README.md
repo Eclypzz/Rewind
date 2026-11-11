@@ -76,9 +76,14 @@ rewind-gui
 
 Elle est écrite avec [egui](https://github.com/emilk/egui) : une interface 100 % Rust
 dessinée par la carte graphique, sans navigateur embarqué. Elle utilise le même `core`
-que la version terminal. Première version : fichiers, arbre (clic droit sur une bulle pour
-ses actions), chronologie, annuler, récupérer / envoyer. Les fonctions avancées
-(conflits, commit fautif, versions d'un fichier) sont pour l'instant dans le terminal.
+que la version terminal. Elle couvre les fichiers, l'arbre (clic droit sur une bulle pour
+ses actions), la chronologie, annuler, récupérer / envoyer, et la résolution des conflits
+d'une fusion (les deux versions côte à côte, un bouton par décision) :
+
+![La résolution des conflits dans l'application](docs/gui-conflits.png)
+
+Le commit fautif, les versions d'un fichier, l'assemblage et le rebase sont pour
+l'instant dans le terminal.
 Options : `rewind-gui <dossier>`, `--bac-a-sable`, `--page arbre`.
 
 ### Essayer sans risque : le bac à sable

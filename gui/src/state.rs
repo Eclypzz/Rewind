@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rewind_core::{
     create_sandbox, BranchNode, FileEntry, GitError, JournalEntry, MergeKind, MergePreview,
-    PushPreview, RecentRepos, Repo, RepoStatus, RestorePreview, Version,
+    MergeState, PushPreview, RecentRepos, Repo, RepoStatus, RestorePreview, Side, Version,
 };
 
 /// Délai entre deux relectures du dépôt.
@@ -43,6 +43,8 @@ pub enum Page {
     Files,
     Tree,
     Timeline,
+    /// Visible seulement pendant une fusion avec des conflits.
+    Conflicts,
 }
 
 /// Une fenêtre de confirmation ouverte par-dessus la page.
@@ -67,6 +69,7 @@ pub enum Dialog {
     Push {
         preview: PushPreview,
     },
+    AbortMerge,
 }
 
 /// Le message affiché en bas de la fenêtre après une action.
@@ -86,7 +89,7 @@ struct Reading {
     status: Result<RepoStatus, GitError>,
     timeline: Option<Vec<JournalEntry>>,
     tree: Option<Vec<BranchNode>>,
-    merge_in_progress: bool,
+    merge: Option<MergeState>,
     selected_branch: Option<String>,
     versions: Vec<Version>,
     /// `Some` seulement si une sauvegarde dans l'ombre vient d'être faite.
@@ -126,7 +129,7 @@ fn read_repo(repo: &Repo, generation: u64, selected: Option<String>, autosave: b
             journal
         }),
         tree,
-        merge_in_progress: matches!(repo.merge_state(), Ok(Some(_))),
+        merge: repo.merge_state().ok().flatten(),
         selected_branch: selected,
         versions,
         last_save,
@@ -143,8 +146,8 @@ pub struct Workspace {
     pub selected_branch: Option<String>,
     pub versions: Vec<Version>,
     pub last_save: Option<u64>,
-    /// Vrai si une fusion avec conflits est en cours (à résoudre dans le terminal pour l'instant).
-    pub merge_in_progress: bool,
+    /// La fusion en cours, avec ses conflits à résoudre.
+    pub merge: Option<MergeState>,
     pub page: Page,
     pub commit_message: String,
     pub notice: Option<Notice>,
@@ -185,7 +188,7 @@ impl Workspace {
             selected_branch: None,
             versions: Vec::new(),
             last_save: None,
-            merge_in_progress: false,
+            merge: None,
             page: Page::Files,
             commit_message: String::new(),
             notice: None,
@@ -256,7 +259,14 @@ impl Workspace {
         if let Some(tree) = reading.tree {
             self.tree = tree;
         }
-        self.merge_in_progress = reading.merge_in_progress;
+        // Une fusion vient de s'arrêter sur des conflits : on montre la page qui
+        // les résout. Elle est finie (ou abandonnée) : on quitte cette page.
+        match (&self.merge, &reading.merge) {
+            (None, Some(_)) => self.page = Page::Conflicts,
+            (Some(_), None) if self.page == Page::Conflicts => self.page = Page::Files,
+            _ => {}
+        }
+        self.merge = reading.merge;
         self.selected_branch = reading.selected_branch;
         self.versions = reading.versions;
         if let Some(last_save) = reading.last_save {
@@ -507,6 +517,64 @@ impl Workspace {
         self.run("Envoi (push)", OnSuccess::Nothing, |repo| repo.push());
     }
 
+    // --- La résolution des conflits d'une fusion. ---
+
+    /// Garde un côté entier pour un fichier en conflit.
+    pub fn resolve_conflict(&mut self, path: &str, side: Side) {
+        let path = path.to_string();
+        self.run("Résolution du conflit", OnSuccess::Nothing, move |repo| {
+            repo.resolve_conflict(&path, side)?;
+            Ok(match side {
+                Side::Ours => format!("{path} : ta version est gardée."),
+                Side::Theirs => format!("{path} : leur version est gardée."),
+            })
+        });
+    }
+
+    /// Le fichier a été corrigé à la main dans un éditeur.
+    pub fn mark_resolved(&mut self, path: &str) {
+        let path = path.to_string();
+        self.run("Vérification du fichier", OnSuccess::Nothing, move |repo| {
+            repo.mark_resolved(&path)?;
+            Ok(format!("{path} : ta correction est gardée."))
+        });
+    }
+
+    /// Crée le commit de fusion, une fois tous les conflits résolus.
+    pub fn merge_continue(&mut self) {
+        self.run("Fin de la fusion", OnSuccess::Nothing, |repo| {
+            repo.merge_continue()
+        });
+    }
+
+    /// Abandonne la fusion : tout revient exactement comme avant.
+    pub fn merge_abort(&mut self) {
+        self.run("Abandon de la fusion", OnSuccess::Nothing, |repo| {
+            repo.merge_abort()?;
+            Ok("Fusion abandonnée : tout est revenu comme avant.".to_string())
+        });
+    }
+
+    /// Ouvre un fichier du dépôt dans l'application prévue par le système
+    /// (l'éditeur de texte, en général), pour le corriger à la main.
+    pub fn open_file(&mut self, path: &str) {
+        let full = self.repo.root().join(path);
+        // Chaque système a sa commande « ouvrir avec l'application par défaut ».
+        let program = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(error) = std::process::Command::new(program).arg(&full).spawn() {
+            self.fail(GitError::Io(format!(
+                "impossible d'ouvrir {} : {error}",
+                full.display()
+            )));
+        }
+    }
+
     /// Récupère le résultat de l'action en cours, s'il est arrivé.
     fn poll_action(&mut self) {
         let Some(running) = &self.action else {
@@ -609,7 +677,7 @@ pub fn recents() -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Un espace de travail sur un bac à sable neuf.
@@ -701,5 +769,76 @@ mod tests {
         ws.wait_until_idle();
         assert!(ws.notice.as_ref().is_some_and(|n| n.ok));
         assert!(ws.commit_message.is_empty());
+    }
+
+    /// Un dépôt où `main` et `f1` ont modifié la même ligne : les fusionner crée un conflit.
+    pub(crate) fn conflict_workspace(name: &str) -> Workspace {
+        let dir = std::env::temp_dir().join(format!("rewind-gui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@exemple.fr"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let write = |text: &str| std::fs::write(dir.join("menu.txt"), text).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        write("Menu du jour\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "Menu"]);
+        git(&["branch", "f1"]);
+        write("Menu du jour : pizza\n");
+        git(&["commit", "-q", "-am", "Pizza"]);
+        git(&["switch", "-q", "f1"]);
+        write("Menu du jour : salade\n");
+        git(&["commit", "-q", "-am", "Salade"]);
+        git(&["switch", "-q", "main"]);
+        Workspace::new(Repo::discover(&dir).unwrap())
+    }
+
+    #[test]
+    fn une_fusion_en_conflit_se_resout_dans_l_application() {
+        let mut ws = conflict_workspace("conflit");
+        ws.merge("f1");
+        ws.wait_until_idle();
+        // La fusion s'est arrêtée sur le conflit : la page qui le résout s'ouvre seule.
+        assert_eq!(ws.page, Page::Conflicts);
+        let merge = ws.merge.clone().expect("fusion en cours");
+        assert_eq!(merge.conflicts.len(), 1);
+        assert_eq!(
+            merge.conflicts[0].hunks[0].theirs,
+            ["Menu du jour : salade"]
+        );
+
+        ws.resolve_conflict("menu.txt", Side::Theirs);
+        ws.wait_until_idle();
+        assert!(ws.merge.as_ref().unwrap().conflicts.is_empty());
+
+        ws.merge_continue();
+        ws.wait_until_idle();
+        assert!(ws.merge.is_none(), "fusion terminée");
+        assert_eq!(ws.page, Page::Files, "on quitte la page des conflits");
+        let content = std::fs::read_to_string(ws.repo.root().join("menu.txt")).unwrap();
+        // `trim_end` : Git peut écrire des fins de ligne Windows (`\r\n`).
+        assert_eq!(content.trim_end(), "Menu du jour : salade");
+    }
+
+    #[test]
+    fn abandonner_la_fusion_remet_tout_comme_avant() {
+        let mut ws = conflict_workspace("abandon");
+        ws.merge("f1");
+        ws.wait_until_idle();
+        ws.merge_abort();
+        ws.wait_until_idle();
+        assert!(ws.merge.is_none());
+        let content = std::fs::read_to_string(ws.repo.root().join("menu.txt")).unwrap();
+        assert_eq!(content.trim_end(), "Menu du jour : pizza");
     }
 }

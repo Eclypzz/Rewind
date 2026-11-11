@@ -6,7 +6,8 @@
 use std::path::Path;
 
 use eframe::egui::{self, Vec2};
-use egui_kittest::Harness;
+// `Queryable` : le trait qui ajoute la recherche d'un élément par son texte.
+use egui_kittest::{kittest::Queryable, Harness};
 use rewind_core::{create_sandbox, Repo};
 
 use crate::state::{Page, Workspace};
@@ -70,5 +71,42 @@ fn capturer_l_interface() {
         capture(ws, page, &docs.join(name));
         println!("Capture écrite : {}", docs.join(name).display());
     }
+    // La page des conflits, sur un petit dépôt qui en contient un.
+    let mut ws = crate::state::tests::conflict_workspace("capture");
+    ws.merge("f1");
+    ws.wait_until_idle();
+    let path = docs.join("gui-conflits.png");
+    capture(ws, Page::Conflicts, &path);
+    println!("Capture écrite : {}", path.display());
     std::fs::remove_dir_all(parent).ok();
+}
+
+/// La page des conflits, pilotée par de vrais clics sur l'interface dessinée en mémoire.
+#[test]
+fn les_conflits_se_resolvent_a_la_souris() {
+    let mut ws = crate::state::tests::conflict_workspace("souris");
+    ws.merge("f1");
+    ws.wait_until_idle();
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(1240.0, 760.0))
+        .build_state(
+            |ctx: &egui::Context, ws: &mut Workspace| {
+                theme::apply(ctx);
+                views::workspace(ctx, ws);
+            },
+            ws,
+        );
+    harness.run();
+    // Les deux versions sont affichées côte à côte.
+    harness.get_by_label("Menu du jour : pizza");
+    harness.get_by_label("Menu du jour : salade");
+
+    harness.get_by_label("Garder leur version").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    harness.run();
+    harness.get_by_label("✔ Terminer la fusion").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    assert!(harness.state().merge.is_none(), "fusion terminée");
 }

@@ -157,9 +157,10 @@ Scénarios couverts par des tests automatisés :
   (bulles, liens courbes). **egui** plutôt que Tauri : interface 100 % Rust dessinée par
   la carte graphique, sans navigateur embarqué (Tauri embarque WebView2, bien plus
   gourmand en mémoire). Première version : fichiers, arbre en bulles avec menu au clic
-  droit, chronologie, annuler, pull / push, choix du dépôt, sauvegarde auto. Les fonctions
-  avancées (conflits, commit fautif, versions d'un fichier…) restent dans le terminal
-  pour l'instant.
+  droit, chronologie, annuler, pull / push, choix du dépôt, sauvegarde auto ; Git tourne
+  en arrière-plan (la fenêtre ne gèle jamais). Portage des fonctions avancées en cours :
+  conflits ✅ ; commit fautif, versions d'un fichier, assemblage, rebase restent dans le
+  terminal pour l'instant.
 - **V3** (IA) : repoussée après l'interface graphique.
 - **Idée à placer (après la V2)** : notes liées aux fichiers et documentation vivante
   (détail ci-dessous)

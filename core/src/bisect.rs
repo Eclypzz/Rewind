@@ -409,7 +409,8 @@ impl Repo {
 #[cfg(windows)]
 fn shell_command(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
-    let mut cmd = Command::new("cmd");
+    // Sans fenêtre de console, comme les appels à Git (voir `hidden_command`).
+    let mut cmd = crate::git::hidden_command("cmd");
     cmd.arg("/C").raw_arg(command);
     cmd
 }

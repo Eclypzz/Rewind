@@ -61,6 +61,31 @@ impl From<std::io::Error> for GitError {
     }
 }
 
+/// Prépare le lancement d'un programme (`git`, le shell…) sans fenêtre de console.
+///
+/// Pourquoi : sous Windows, l'application graphique n'a pas de console. Chaque fois
+/// qu'elle lance `git` (plusieurs fois par seconde quand elle relit le dépôt), Windows
+/// ouvrirait alors une nouvelle fenêtre de terminal qui se referme aussitôt.
+/// L'option `CREATE_NO_WINDOW` le lui interdit. Le terminal (`rewind`) n'y perd rien :
+/// rewind lit déjà la sortie de Git par des tuyaux, jamais à l'écran.
+///
+/// `#[cfg(windows)]` : ce bloc n'est compilé que sous Windows ; ailleurs, la
+/// fonction se contente de `Command::new`.
+pub(crate) fn hidden_command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        // `CommandExt` est un *trait* : l'importer ajoute à `Command` des méthodes
+        // propres à Windows, comme `creation_flags`.
+        use std::os::windows::process::CommandExt;
+        /// Valeur fixée par l'API Windows (voir « Process Creation Flags »).
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Un dépôt Git ouvert par rewind.
 pub struct Repo {
     /// Dossier racine du dépôt (celui qui contient `.git`).
@@ -74,7 +99,7 @@ impl Repo {
     /// propriétaire, l'appelant le garde.
     pub fn discover(start: &Path) -> Result<Self, GitError> {
         let args = ["rev-parse", "--show-toplevel"];
-        let mut cmd = Command::new("git");
+        let mut cmd = hidden_command("git");
         cmd.arg("-C").arg(start).args(args);
         match execute(cmd, &args) {
             Ok(output) => Ok(Repo {
@@ -104,7 +129,7 @@ impl Repo {
     /// Prépare une commande `git -C <racine> <args...>` sans la lancer.
     /// Utile quand on veut ajouter des variables d'environnement avant.
     pub(crate) fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = hidden_command("git");
         cmd.arg("-C")
             .arg(&self.root)
             .args(args)

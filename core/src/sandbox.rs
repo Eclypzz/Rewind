@@ -12,7 +12,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::git::{execute, GitError};
@@ -139,7 +138,7 @@ impl Sandbox {
 
     /// Une identité fixe, pour ne pas dépendre de la configuration de l'utilisateur.
     fn git(&self, args: &[&str], date: Option<u64>) -> Result<(), GitError> {
-        let mut cmd = Command::new("git");
+        let mut cmd = crate::git::hidden_command("git");
         cmd.arg("-C")
             .arg(&self.dir)
             .args(["-c", "commit.gpgsign=false"])

@@ -5,6 +5,7 @@
 // En version finale, pas de fenêtre de console noire derrière l'application (Windows).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod background;
 #[cfg(test)]
 mod screenshots;
 mod state;

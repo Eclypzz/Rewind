@@ -88,7 +88,13 @@ pour y revenir (clic droit sur un fichier de la page Fichiers, ou page « Versio
 
 ![Les versions d'un fichier dans l'application](docs/gui-versions.png)
 
-Le commit fautif, l'assemblage et le rebase sont pour l'instant dans le terminal.
+… et la recherche du commit fautif : choisis la dernière version qui marchait, puis
+réponds « ça marche » ou « c'est cassé » à chaque version proposée, ou laisse rewind
+lancer ta commande de test sur chacune :
+
+![La recherche du commit fautif dans l'application](docs/gui-commit-fautif.png)
+
+L'assemblage et le rebase sont pour l'instant dans le terminal.
 Options : `rewind-gui <dossier>`, `--bac-a-sable`, `--page arbre`.
 
 ### Essayer sans risque : le bac à sable

@@ -79,6 +79,12 @@ fn capturer_l_interface() {
     capture(ws, Page::FileHistory, &path);
     println!("Capture écrite : {}", path.display());
 
+    // Une recherche du commit fautif en cours, sur un autre bac à sable.
+    let ws = crate::state::tests::sandbox_bisect("capture-bisect");
+    let path = docs.join("gui-commit-fautif.png");
+    capture(ws, Page::Bisect, &path);
+    println!("Capture écrite : {}", path.display());
+
     // La page des conflits, sur un petit dépôt qui en contient un.
     let mut ws = crate::state::tests::conflict_workspace("capture");
     ws.merge("f1");
@@ -154,4 +160,28 @@ fn les_versions_d_un_fichier_se_parcourent_a_la_souris() {
     let root = harness.state().repo.root().to_path_buf();
     let content = std::fs::read_to_string(root.join("menu.txt")).unwrap();
     assert_eq!(content.trim_end(), "Menu du jour");
+}
+
+/// La recherche du commit fautif, pilotée à la souris : mode automatique, puis le
+/// coupable affiché.
+#[test]
+fn le_commit_fautif_se_trouve_a_la_souris() {
+    let mut ws = crate::state::tests::sandbox_bisect("souris-bisect");
+    ws.page = Page::Bisect;
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(1240.0, 760.0))
+        .build_state(
+            |ctx: &egui::Context, ws: &mut Workspace| {
+                theme::apply(ctx);
+                views::workspace(ctx, ws);
+            },
+            ws,
+        );
+    harness.run();
+    harness.get_by_label("Lancer le mode automatique").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    harness.run();
+    harness.get_by_label("Coupable trouvé");
+    harness.get_by_label("Optimisation du calcul du panier");
 }

@@ -3,13 +3,13 @@
 //! (c'est `rewind-core`) : il fait le lien entre les deux.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::background::Pending;
 use rewind_core::{
-    create_sandbox, BranchNode, DiffLine, FileEntry, FileVersion, GitError, JournalEntry,
-    MergeKind, MergePreview, MergeState, PushPreview, RecentRepos, Repo, RepoStatus,
-    RestorePreview, Side, Version,
+    create_sandbox, BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError,
+    JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RecentRepos, Repo, RepoStatus,
+    RestorePreview, Side, Version, SANDBOX_TEST_COMMAND,
 };
 
 /// Délai entre deux relectures du dépôt.
@@ -48,6 +48,8 @@ pub enum Page {
     Conflicts,
     /// Les versions d'un fichier, avec une barre de temps.
     FileHistory,
+    /// La recherche du commit qui a cassé quelque chose.
+    Bisect,
 }
 
 /// Une fenêtre de confirmation ouverte par-dessus la page.
@@ -79,6 +81,9 @@ pub enum Dialog {
     },
 }
 
+/// Nombre de versions proposées comme « la dernière qui marchait ».
+const GOOD_VERSIONS_LIMIT: usize = 30;
+
 /// Nombre maximum de versions lues pour un fichier.
 const FILE_VERSIONS_LIMIT: usize = 200;
 
@@ -95,6 +100,8 @@ pub struct FileView {
     pub base: Option<usize>,
     /// Vrai : montrer le fichier entier ; faux : seulement ce qui a changé.
     pub show_content: bool,
+    /// À l'ouverture, se placer sur la version de ce commit (sinon la plus récente).
+    pub focus: Option<String>,
     pub diff: Vec<DiffLine>,
     pub content: String,
 }
@@ -114,8 +121,13 @@ fn load_file_view(
                 view.path
             )));
         }
-        // On commence sur la version la plus récente.
-        view.selected = view.versions.len() - 1;
+        // On commence sur la version demandée, sinon sur la plus récente.
+        let focus = view.focus.take();
+        view.selected = view
+            .versions
+            .iter()
+            .position(|v| Some(&v.commit) == focus.as_ref())
+            .unwrap_or(view.versions.len() - 1);
         view.base = None;
     }
     let selected = &view.versions[view.selected];
@@ -128,6 +140,26 @@ fn load_file_view(
         };
     }
     Ok(view)
+}
+
+/// Le message d'une étape de la recherche du commit fautif, avec l'étape elle-même.
+fn bisect_done(step: BisectStep) -> Done {
+    let text = match &step {
+        BisectStep::Testing {
+            commit, remaining, ..
+        } => format!(
+            "Ton dossier montre la version {} « {} » : teste-la ({remaining} suspects).",
+            commit.short, commit.subject
+        ),
+        BisectStep::Found(culprit) => format!(
+            "Coupable trouvé : {} « {} ». Tu es revenu à ton point de départ.",
+            culprit.short, culprit.subject
+        ),
+    };
+    Done {
+        text,
+        bisect: Some(step),
+    }
 }
 
 /// Le message affiché en bas de la fenêtre après une action.
@@ -149,6 +181,7 @@ struct Reading {
     tree: Option<Vec<BranchNode>>,
     tracked: Option<Vec<String>>,
     merge: Option<MergeState>,
+    bisect: Option<BisectStep>,
     selected_branch: Option<String>,
     versions: Vec<Version>,
     /// `Some` seulement si une sauvegarde dans l'ombre vient d'être faite.
@@ -190,6 +223,7 @@ fn read_repo(repo: &Repo, generation: u64, selected: Option<String>, autosave: b
         tree,
         tracked: repo.tracked_files().ok(),
         merge: repo.merge_state().ok().flatten(),
+        bisect: repo.bisect_current().ok().flatten(),
         selected_branch: selected,
         versions,
         last_save,
@@ -216,11 +250,12 @@ pub struct Workspace {
     last_autosave: Option<Instant>,
     /// Numéro de la dernière relecture demandée.
     generation: u64,
-    /// Le bout « réception » d'un canal : la relecture en cours y déposera son
-    /// résultat. `None` quand aucune relecture n'est en cours.
-    loading: Option<Receiver<Reading>>,
+    /// La relecture du dépôt en cours.
+    loading: Pending<Reading>,
     /// L'action qui tourne en arrière-plan, s'il y en a une.
-    action: Option<Running>,
+    action: Pending<Result<Done, GitError>>,
+    /// Ce qu'il restera à faire quand cette action aura réussi.
+    on_success: OnSuccess,
     /// Les fichiers suivis par Git, pour la page des versions.
     pub tracked: Vec<String>,
     /// Le filtre tapé au-dessus de la liste des fichiers.
@@ -228,13 +263,29 @@ pub struct Workspace {
     /// Le fichier dont on regarde les versions.
     pub file_view: Option<FileView>,
     /// La lecture en cours pour la page des versions.
-    file_loading: Option<Receiver<Result<FileView, GitError>>>,
+    file_loading: Pending<Result<FileView, GitError>>,
+    /// La recherche du commit fautif : la version à tester, ou le coupable trouvé.
+    pub bisect: Option<BisectStep>,
+    /// Les versions précédentes, pour choisir « la dernière qui marchait ».
+    pub good_versions: Vec<Version>,
+    good_loading: Pending<Result<Vec<Version>, GitError>>,
+    /// La commande qui teste le projet, pour le mode automatique.
+    pub bisect_command: String,
 }
 
-/// Une action lancée en arrière-plan, dont on attend le résultat.
-struct Running {
-    receiver: Receiver<Result<String, GitError>>,
-    on_success: OnSuccess,
+/// Ce que rapporte une action réussie : son message, et pour la recherche du
+/// commit fautif, la nouvelle étape.
+pub struct Done {
+    text: String,
+    bisect: Option<BisectStep>,
+}
+
+/// La plupart des actions de `core` rapportent un simple message : `From` permet
+/// de le convertir en `Done` avec `.into()`.
+impl From<String> for Done {
+    fn from(text: String) -> Self {
+        Done { text, bisect: None }
+    }
 }
 
 /// Ce qu'il reste à faire dans la fenêtre quand une action réussit.
@@ -264,15 +315,26 @@ impl Workspace {
             last_refresh: Instant::now(),
             last_autosave: None,
             generation: 0,
-            loading: None,
-            action: None,
+            loading: Pending::default(),
+            action: Pending::default(),
+            on_success: OnSuccess::Nothing,
             tracked: Vec::new(),
             file_filter: String::new(),
             file_view: None,
-            file_loading: None,
+            file_loading: Pending::default(),
+            bisect: None,
+            good_versions: Vec::new(),
+            good_loading: Pending::default(),
+            bisect_command: String::new(),
         };
         // À l'ouverture, on attend la première lecture : la fenêtre s'affiche remplie.
         workspace.refresh();
+        // Dans le bac à sable, la commande de test est connue : on la propose.
+        workspace.bisect_command = if workspace.repo.name().starts_with("rewind-bac-a-sable") {
+            SANDBOX_TEST_COMMAND.to_string()
+        } else {
+            "cargo test".to_string()
+        };
         workspace
     }
 
@@ -297,23 +359,20 @@ impl Workspace {
             self.last_autosave = Some(Instant::now());
         }
         self.generation += 1;
-        // Un canal : `sender` part dans le nouveau fil, `receiver` reste ici.
-        let (sender, receiver) = channel();
         // Le fil reçoit ses propres copies (`move`) : il ne peut pas emprunter
         // `self`, qui pourrait disparaître avant lui.
         let repo = self.repo.clone();
         let generation = self.generation;
         let selected = self.selected_branch.clone();
-        std::thread::spawn(move || {
-            // Si la fenêtre a été fermée entre-temps, l'envoi échoue : sans gravité.
-            let _ = sender.send(read_repo(&repo, generation, selected, autosave));
-        });
-        self.loading = Some(receiver);
+        self.loading
+            .start(move || read_repo(&repo, generation, selected, autosave));
     }
 
     /// Vrai pendant qu'une relecture tourne en arrière-plan.
     pub fn is_loading(&self) -> bool {
-        self.loading.is_some() || self.file_loading.is_some()
+        self.loading.is_running()
+            || self.file_loading.is_running()
+            || self.good_loading.is_running()
     }
 
     /// Range dans l'état le résultat d'une relecture, sauf s'il est dépassé.
@@ -342,6 +401,16 @@ impl Workspace {
             _ => {}
         }
         self.merge = reading.merge;
+        // Une recherche en cours (lancée avant, peut-être dans le terminal) : on
+        // montre sa page. Le coupable trouvé, lui, reste affiché jusqu'à « Fermer ».
+        match (&self.bisect, reading.bisect) {
+            (None, Some(step)) => {
+                self.page = Page::Bisect;
+                self.bisect = Some(step);
+            }
+            (Some(BisectStep::Testing { .. }), step) => self.bisect = step,
+            _ => {}
+        }
         self.selected_branch = reading.selected_branch;
         self.versions = reading.versions;
         if let Some(last_save) = reading.last_save {
@@ -355,23 +424,20 @@ impl Workspace {
     pub fn tick(&mut self) {
         self.poll_action();
         self.poll_file_view();
-        if let Some(receiver) = &self.loading {
-            // `try_recv` regarde sans attendre : `Ok` si le résultat est arrivé.
-            match receiver.try_recv() {
-                Ok(reading) => {
-                    self.loading = None;
-                    self.apply(reading);
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.loading = None,
-            }
+        match self.good_loading.poll() {
+            Some(Ok(versions)) => self.good_versions = versions,
+            Some(Err(error)) => self.fail(error),
+            None => {}
+        }
+        if let Some(reading) = self.loading.poll() {
+            self.apply(reading);
         }
         let autosave_due = self
             .last_autosave
             .is_none_or(|last| last.elapsed() >= AUTOSAVE);
         // Pas de relecture pendant une action : elle en lancera une en finissant.
-        if self.loading.is_none()
-            && self.action.is_none()
+        if !self.loading.is_running()
+            && !self.action.is_running()
             && (autosave_due || self.last_refresh.elapsed() >= AUTO_REFRESH)
         {
             self.refresh_in_background();
@@ -405,31 +471,30 @@ impl Workspace {
     /// `F: FnOnce(&Repo) -> … + Send + 'static` : `action` est une *closure* appelée
     /// une seule fois, qu'on peut envoyer dans un autre fil (`Send`) et qui ne garde
     /// aucun emprunt vers la fenêtre (`'static`) : elle possède tout ce qu'elle utilise.
-    fn run<F>(&mut self, label: &str, on_success: OnSuccess, action: F)
+    ///
+    /// `T: Into<Done>` : l'action peut rapporter un simple message (`String`) ou
+    /// directement un `Done`.
+    fn run<F, T>(&mut self, label: &str, on_success: OnSuccess, action: F)
     where
-        F: FnOnce(&Repo) -> Result<String, GitError> + Send + 'static,
+        F: FnOnce(&Repo) -> Result<T, GitError> + Send + 'static,
+        T: Into<Done>,
     {
         // Une seule action à la fois : deux photos de sécurité simultanées
         // pourraient s'emmêler dans le journal.
-        if self.action.is_some() {
+        if self.action.is_running() {
             self.notice = Some(Notice {
                 ok: false,
                 text: "Une action est déjà en cours : attends qu'elle se termine.".to_string(),
             });
             return;
         }
-        let (sender, receiver) = channel();
         let repo = self.repo.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(action(&repo));
-        });
+        // `map(Into::into)` convertit le résultat en `Done`, quel que soit `T`.
+        self.action.start(move || action(&repo).map(Into::into));
+        self.on_success = on_success;
         self.notice = Some(Notice {
             ok: true,
             text: format!("{label}…"),
-        });
-        self.action = Some(Running {
-            receiver,
-            on_success,
         });
     }
 
@@ -450,7 +515,7 @@ impl Workspace {
 
     /// Vrai tant qu'une action tourne en arrière-plan.
     pub fn is_acting(&self) -> bool {
-        self.action.is_some()
+        self.action.is_running()
     }
 
     /// Indexe un fichier, ou le retire du commit s'il est déjà indexé.
@@ -651,13 +716,69 @@ impl Workspace {
         }
     }
 
+    /// Change de page ; certaines lisent alors ce qu'il leur faut, en arrière-plan.
+    pub fn go_to(&mut self, page: Page) {
+        self.page = page;
+        if page == Page::Bisect && self.bisect.is_none() {
+            let repo = self.repo.clone();
+            self.good_loading
+                .start(move || repo.previous_versions(GOOD_VERSIONS_LIMIT));
+        }
+    }
+
+    // --- La recherche du commit fautif. ---
+
+    /// Lance la recherche : `good` est la dernière version qui marchait.
+    pub fn bisect_start(&mut self, good: &str) {
+        let good = good.to_string();
+        self.run("Début de la recherche", OnSuccess::Nothing, move |repo| {
+            repo.bisect_start(&good).map(bisect_done)
+        });
+    }
+
+    /// Répond à « est-ce que ça marche ? » pour la version affichée.
+    pub fn bisect_mark(&mut self, works: bool) {
+        self.run("Version suivante", OnSuccess::Nothing, move |repo| {
+            repo.bisect_mark(works).map(bisect_done)
+        });
+    }
+
+    /// Mode automatique : rewind lance la commande sur chaque version à tester.
+    pub fn bisect_run(&mut self) {
+        let command = self.bisect_command.trim().to_string();
+        let label = format!("Recherche automatique (« {command} » sur chaque version)");
+        self.run(&label, OnSuccess::Nothing, move |repo| {
+            repo.bisect_run(&command).map(bisect_done)
+        });
+    }
+
+    /// Abandonne la recherche : retour au point de départ.
+    pub fn bisect_abort(&mut self) {
+        self.run("Abandon de la recherche", OnSuccess::Nothing, |repo| {
+            repo.bisect_abort()?;
+            Ok("Recherche abandonnée : tu es revenu à ton point de départ.".to_string())
+        });
+    }
+
+    /// Ferme le résultat d'une recherche terminée.
+    pub fn close_bisect(&mut self) {
+        self.bisect = None;
+        self.go_to(Page::Bisect);
+    }
+
     // --- Les versions d'un fichier. ---
 
     /// Ouvre la page des versions sur ce fichier.
     pub fn open_file_history(&mut self, path: &str) {
+        self.open_file_history_at(path, None);
+    }
+
+    /// Ouvre la page des versions sur ce fichier, placée sur la version de `commit`.
+    pub fn open_file_history_at(&mut self, path: &str, commit: Option<&str>) {
         self.page = Page::FileHistory;
         let view = FileView {
             path: path.to_string(),
+            focus: commit.map(str::to_string),
             ..FileView::default()
         };
         self.load_file_view(view, true);
@@ -678,31 +799,18 @@ impl Workspace {
     }
 
     fn load_file_view(&mut self, view: FileView, with_history: bool) {
-        let (sender, receiver) = channel();
         let repo = self.repo.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(load_file_view(&repo, view, with_history));
-        });
-        // Remplacer le récepteur abandonne la lecture précédente : si l'on fait
-        // glisser la barre de temps, seule la dernière position compte.
-        self.file_loading = Some(receiver);
+        // Une nouvelle lecture abandonne la précédente : si l'on fait glisser la
+        // barre de temps, seule la dernière position compte.
+        self.file_loading
+            .start(move || load_file_view(&repo, view, with_history));
     }
 
     fn poll_file_view(&mut self) {
-        let Some(receiver) = &self.file_loading else {
-            return;
-        };
-        match receiver.try_recv() {
-            Ok(Ok(view)) => {
-                self.file_loading = None;
-                self.file_view = Some(view);
-            }
-            Ok(Err(error)) => {
-                self.file_loading = None;
-                self.fail(error);
-            }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => self.file_loading = None,
+        match self.file_loading.poll() {
+            Some(Ok(view)) => self.file_view = Some(view),
+            Some(Err(error)) => self.fail(error),
+            None => {}
         }
     }
 
@@ -717,28 +825,28 @@ impl Workspace {
 
     /// Récupère le résultat de l'action en cours, s'il est arrivé.
     fn poll_action(&mut self) {
-        let Some(running) = &self.action else {
-            return;
-        };
-        let result = match running.receiver.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            // Le fil s'est arrêté sans répondre (il a planté).
-            Err(TryRecvError::Disconnected) => Err(GitError::Io(
+        let was_running = self.action.is_running();
+        let result = match self.action.poll() {
+            Some(result) => result,
+            // Plus rien en cours, mais pas de réponse : le fil a planté.
+            None if was_running && !self.action.is_running() => Err(GitError::Io(
                 "l'action s'est interrompue avant la fin".to_string(),
             )),
+            None => return,
         };
-        // `take` sort l'action de l'état (le champ redevient `None`) et nous la donne.
-        if let Some(running) = self.action.take() {
-            if result.is_ok() {
-                match running.on_success {
-                    OnSuccess::Nothing => {}
-                    OnSuccess::ClearMessage => self.commit_message.clear(),
-                    OnSuccess::Select(name) => self.selected_branch = Some(name),
-                }
+        // `mem::replace` reprend la consigne et laisse `Nothing` à sa place.
+        let on_success = std::mem::replace(&mut self.on_success, OnSuccess::Nothing);
+        if let Ok(done) = &result {
+            match on_success {
+                OnSuccess::Nothing => {}
+                OnSuccess::ClearMessage => self.commit_message.clear(),
+                OnSuccess::Select(name) => self.selected_branch = Some(name),
+            }
+            if let Some(step) = &done.bisect {
+                self.bisect = Some(step.clone());
             }
         }
-        self.report(result);
+        self.report(result.map(|done| done.text));
     }
 
     /// Affiche le résultat d'une action et relit le dépôt.
@@ -1025,5 +1133,97 @@ pub(crate) mod tests {
             .notice
             .as_ref()
             .is_some_and(|n| !n.ok && n.text.contains("jamais")));
+    }
+
+    /// Une recherche démarrée sur le bac à sable, prête à être pilotée.
+    pub(crate) fn sandbox_bisect(name: &str) -> Workspace {
+        let mut ws = clean_sandbox(name);
+        start_bisect(&mut ws);
+        ws
+    }
+
+    /// Le bac à sable, travail en cours rangé : la recherche exige un dossier propre.
+    fn clean_sandbox(name: &str) -> Workspace {
+        let ws = sandbox_workspace(name);
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(ws.repo.root())
+            .args(["stash", "-q", "-u"])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        ws
+    }
+
+    /// Démarre la recherche à partir de « Calcul du panier », la dernière version
+    /// du bac à sable où le panier était juste.
+    fn start_bisect(ws: &mut Workspace) {
+        ws.go_to(Page::Bisect);
+        ws.wait_until_idle();
+        let good = ws
+            .good_versions
+            .iter()
+            .find(|v| v.subject == "Calcul du panier")
+            .expect("version proposée")
+            .commit
+            .clone();
+        ws.bisect_start(&good);
+        ws.wait_until_idle();
+        assert!(matches!(ws.bisect, Some(BisectStep::Testing { .. })));
+    }
+
+    #[test]
+    fn le_mode_automatique_trouve_le_commit_fautif() {
+        let mut ws = clean_sandbox("bisect-auto");
+        start_bisect(&mut ws);
+        ws.bisect_run();
+        ws.wait_until_idle();
+        let Some(BisectStep::Found(culprit)) = ws.bisect.clone() else {
+            panic!("coupable attendu, obtenu {:?}", ws.bisect);
+        };
+        assert_eq!(culprit.subject, "Optimisation du calcul du panier");
+        // La relecture suivante ne doit pas effacer le résultat.
+        ws.refresh();
+        assert!(matches!(ws.bisect, Some(BisectStep::Found(_))));
+
+        // Ses fichiers s'ouvrent sur la version du coupable.
+        ws.open_file_history_at("panier.js", Some(&culprit.commit));
+        ws.wait_until_idle();
+        let view = ws.file_view.clone().unwrap();
+        assert_eq!(view.versions[view.selected].commit, culprit.commit);
+
+        ws.close_bisect();
+        assert!(ws.bisect.is_none());
+    }
+
+    #[test]
+    fn repondre_a_la_main_jusqu_au_coupable() {
+        let mut ws = clean_sandbox("bisect-main");
+        start_bisect(&mut ws);
+        // Toujours « cassé » : le coupable est le premier commit après la bonne version.
+        for _ in 0..10 {
+            if !matches!(ws.bisect, Some(BisectStep::Testing { .. })) {
+                break;
+            }
+            ws.bisect_mark(false);
+            ws.wait_until_idle();
+        }
+        let Some(BisectStep::Found(culprit)) = ws.bisect.clone() else {
+            panic!("coupable attendu");
+        };
+        assert_eq!(culprit.subject, "Liste des produits");
+    }
+
+    #[test]
+    fn abandonner_la_recherche_revient_au_depart() {
+        let mut ws = clean_sandbox("bisect-abandon");
+        let head = ws.repo.run(&["rev-parse", "HEAD"]).unwrap();
+        start_bisect(&mut ws);
+        ws.bisect_abort();
+        ws.wait_until_idle();
+        assert!(ws.bisect.is_none());
+        assert_eq!(ws.repo.run(&["rev-parse", "HEAD"]).unwrap(), head);
+        assert_eq!(ws.repo.current_branch().as_deref(), Some("main"));
     }
 }

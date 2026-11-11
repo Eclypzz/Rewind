@@ -159,8 +159,8 @@ Scénarios couverts par des tests automatisés :
   gourmand en mémoire). Première version : fichiers, arbre en bulles avec menu au clic
   droit, chronologie, annuler, pull / push, choix du dépôt, sauvegarde auto ; Git tourne
   en arrière-plan (la fenêtre ne gèle jamais). Portage des fonctions avancées en cours :
-  conflits ✅ ; commit fautif, versions d'un fichier, assemblage, rebase restent dans le
-  terminal pour l'instant.
+  conflits ✅, versions d'un fichier (barre de temps, comparaison, retour) ✅ ; commit
+  fautif, assemblage, rebase restent dans le terminal pour l'instant.
 - **V3** (IA) : repoussée après l'interface graphique.
 - **Idée à placer (après la V2)** : notes liées aux fichiers et documentation vivante
   (détail ci-dessous)

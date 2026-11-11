@@ -144,3 +144,16 @@ fn un_fichier_jamais_commite_n_a_pas_d_historique() {
     assert!(repo.file_history("nouveau.txt", 50).unwrap().is_empty());
     cleanup(dir);
 }
+
+#[test]
+fn la_liste_des_fichiers_suivis_par_git() {
+    let dir = repo_with_file_history("fichierssuivis");
+    write(&dir, "brouillon.txt", "jamais ajouté");
+    let repo = Repo::discover(&dir).unwrap();
+
+    let files = repo.tracked_files().unwrap();
+    assert!(files.contains(&"caddie.js".to_string()));
+    assert!(files.contains(&"autre.txt".to_string()));
+    assert!(!files.contains(&"panier.js".to_string()), "ancien nom");
+    assert!(!files.contains(&"brouillon.txt".to_string()), "non suivi");
+}

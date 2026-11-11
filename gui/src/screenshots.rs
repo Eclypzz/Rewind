@@ -71,6 +71,14 @@ fn capturer_l_interface() {
         capture(ws, page, &docs.join(name));
         println!("Capture écrite : {}", docs.join(name).display());
     }
+    // Les versions d'un fichier du bac à sable, comparées à la version d'avant.
+    let mut ws = Workspace::new(Repo::discover(&dir).unwrap());
+    ws.open_file_history("panier.js");
+    ws.wait_until_idle();
+    let path = docs.join("gui-versions.png");
+    capture(ws, Page::FileHistory, &path);
+    println!("Capture écrite : {}", path.display());
+
     // La page des conflits, sur un petit dépôt qui en contient un.
     let mut ws = crate::state::tests::conflict_workspace("capture");
     ws.merge("f1");
@@ -109,4 +117,41 @@ fn les_conflits_se_resolvent_a_la_souris() {
     harness.run();
     harness.state_mut().wait_until_idle();
     assert!(harness.state().merge.is_none(), "fusion terminée");
+}
+
+/// La page des versions d'un fichier, pilotée à la souris : choisir le fichier,
+/// reculer d'une version, puis y revenir.
+#[test]
+fn les_versions_d_un_fichier_se_parcourent_a_la_souris() {
+    let mut ws = crate::state::tests::conflict_workspace("souris-versions");
+    ws.page = Page::FileHistory;
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(1240.0, 760.0))
+        .build_state(
+            |ctx: &egui::Context, ws: &mut Workspace| {
+                theme::apply(ctx);
+                views::workspace(ctx, ws);
+            },
+            ws,
+        );
+    harness.run();
+    harness.get_by_label("menu.txt").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    harness.run();
+    harness.get_by_label("Pizza");
+
+    harness.get_by_label("Précédente").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    harness.run();
+    harness.get_by_label("Menu");
+    harness.get_by_label("⟲ Revenir à cette version").click();
+    harness.run();
+    harness.get_by_label("Revenir à cette version").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    let root = harness.state().repo.root().to_path_buf();
+    let content = std::fs::read_to_string(root.join("menu.txt")).unwrap();
+    assert_eq!(content.trim_end(), "Menu du jour");
 }

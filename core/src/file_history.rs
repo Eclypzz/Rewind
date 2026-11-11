@@ -86,6 +86,20 @@ impl Repo {
         Ok(versions.split_off(skip))
     }
 
+    /// Les fichiers suivis par Git, triés : ceux dont on peut voir les versions.
+    pub fn tracked_files(&self) -> Result<Vec<String>, GitError> {
+        // `-z` sépare les chemins par un octet nul : aucun nom de fichier ne peut en
+        // contenir, contrairement aux espaces ou aux retours à la ligne.
+        let output = self.run(&["ls-files", "-z"])?;
+        let mut files: Vec<String> = output
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect();
+        files.sort();
+        Ok(files)
+    }
+
     /// Le contenu du fichier à cette version (texte ; un fichier binaire est
     /// rendu au mieux).
     pub fn file_content(&self, version: &FileVersion) -> Result<String, GitError> {

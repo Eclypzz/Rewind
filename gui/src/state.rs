@@ -7,8 +7,9 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rewind_core::{
-    create_sandbox, BranchNode, FileEntry, GitError, JournalEntry, MergeKind, MergePreview,
-    MergeState, PushPreview, RecentRepos, Repo, RepoStatus, RestorePreview, Side, Version,
+    create_sandbox, BranchNode, DiffLine, FileEntry, FileVersion, GitError, JournalEntry,
+    MergeKind, MergePreview, MergeState, PushPreview, RecentRepos, Repo, RepoStatus,
+    RestorePreview, Side, Version,
 };
 
 /// Délai entre deux relectures du dépôt.
@@ -45,6 +46,8 @@ pub enum Page {
     Timeline,
     /// Visible seulement pendant une fusion avec des conflits.
     Conflicts,
+    /// Les versions d'un fichier, avec une barre de temps.
+    FileHistory,
 }
 
 /// Une fenêtre de confirmation ouverte par-dessus la page.
@@ -70,6 +73,61 @@ pub enum Dialog {
         preview: PushPreview,
     },
     AbortMerge,
+    RestoreFile {
+        path: String,
+        version: FileVersion,
+    },
+}
+
+/// Nombre maximum de versions lues pour un fichier.
+const FILE_VERSIONS_LIMIT: usize = 200;
+
+/// Ce qu'affiche la page des versions d'un fichier.
+#[derive(Debug, Clone, Default)]
+pub struct FileView {
+    /// Le chemin actuel du fichier.
+    pub path: String,
+    /// Ses versions, de la plus ancienne à la plus récente.
+    pub versions: Vec<FileVersion>,
+    /// La version choisie sur la barre de temps (indice dans `versions`).
+    pub selected: usize,
+    /// La version avec laquelle comparer ; `None` : la version juste avant.
+    pub base: Option<usize>,
+    /// Vrai : montrer le fichier entier ; faux : seulement ce qui a changé.
+    pub show_content: bool,
+    pub diff: Vec<DiffLine>,
+    pub content: String,
+}
+
+/// Lit ce qu'il faut pour afficher `view` : l'historique (si `with_history`),
+/// puis les différences ou le contenu de la version choisie.
+fn load_file_view(
+    repo: &Repo,
+    mut view: FileView,
+    with_history: bool,
+) -> Result<FileView, GitError> {
+    if with_history {
+        view.versions = repo.file_history(&view.path, FILE_VERSIONS_LIMIT)?;
+        if view.versions.is_empty() {
+            return Err(GitError::Refused(format!(
+                "{} n'a pas encore d'historique : il n'a jamais été commité.",
+                view.path
+            )));
+        }
+        // On commence sur la version la plus récente.
+        view.selected = view.versions.len() - 1;
+        view.base = None;
+    }
+    let selected = &view.versions[view.selected];
+    if view.show_content {
+        view.content = repo.file_content(selected)?;
+    } else {
+        view.diff = match view.base.and_then(|b| view.versions.get(b)) {
+            Some(base) if base != selected => repo.file_diff_between(base, selected)?,
+            _ => repo.file_diff(selected)?,
+        };
+    }
+    Ok(view)
 }
 
 /// Le message affiché en bas de la fenêtre après une action.
@@ -89,6 +147,7 @@ struct Reading {
     status: Result<RepoStatus, GitError>,
     timeline: Option<Vec<JournalEntry>>,
     tree: Option<Vec<BranchNode>>,
+    tracked: Option<Vec<String>>,
     merge: Option<MergeState>,
     selected_branch: Option<String>,
     versions: Vec<Version>,
@@ -129,6 +188,7 @@ fn read_repo(repo: &Repo, generation: u64, selected: Option<String>, autosave: b
             journal
         }),
         tree,
+        tracked: repo.tracked_files().ok(),
         merge: repo.merge_state().ok().flatten(),
         selected_branch: selected,
         versions,
@@ -161,6 +221,14 @@ pub struct Workspace {
     loading: Option<Receiver<Reading>>,
     /// L'action qui tourne en arrière-plan, s'il y en a une.
     action: Option<Running>,
+    /// Les fichiers suivis par Git, pour la page des versions.
+    pub tracked: Vec<String>,
+    /// Le filtre tapé au-dessus de la liste des fichiers.
+    pub file_filter: String,
+    /// Le fichier dont on regarde les versions.
+    pub file_view: Option<FileView>,
+    /// La lecture en cours pour la page des versions.
+    file_loading: Option<Receiver<Result<FileView, GitError>>>,
 }
 
 /// Une action lancée en arrière-plan, dont on attend le résultat.
@@ -198,6 +266,10 @@ impl Workspace {
             generation: 0,
             loading: None,
             action: None,
+            tracked: Vec::new(),
+            file_filter: String::new(),
+            file_view: None,
+            file_loading: None,
         };
         // À l'ouverture, on attend la première lecture : la fenêtre s'affiche remplie.
         workspace.refresh();
@@ -241,7 +313,7 @@ impl Workspace {
 
     /// Vrai pendant qu'une relecture tourne en arrière-plan.
     pub fn is_loading(&self) -> bool {
-        self.loading.is_some()
+        self.loading.is_some() || self.file_loading.is_some()
     }
 
     /// Range dans l'état le résultat d'une relecture, sauf s'il est dépassé.
@@ -258,6 +330,9 @@ impl Workspace {
         }
         if let Some(tree) = reading.tree {
             self.tree = tree;
+        }
+        if let Some(tracked) = reading.tracked {
+            self.tracked = tracked;
         }
         // Une fusion vient de s'arrêter sur des conflits : on montre la page qui
         // les résout. Elle est finie (ou abandonnée) : on quitte cette page.
@@ -279,6 +354,7 @@ impl Workspace {
     /// (avec sauvegarde dans l'ombre) quand il est temps. Ne bloque jamais.
     pub fn tick(&mut self) {
         self.poll_action();
+        self.poll_file_view();
         if let Some(receiver) = &self.loading {
             // `try_recv` regarde sans attendre : `Ok` si le résultat est arrivé.
             match receiver.try_recv() {
@@ -575,6 +651,70 @@ impl Workspace {
         }
     }
 
+    // --- Les versions d'un fichier. ---
+
+    /// Ouvre la page des versions sur ce fichier.
+    pub fn open_file_history(&mut self, path: &str) {
+        self.page = Page::FileHistory;
+        let view = FileView {
+            path: path.to_string(),
+            ..FileView::default()
+        };
+        self.load_file_view(view, true);
+    }
+
+    /// Change ce que montre la page des versions : version choisie, version de
+    /// comparaison, contenu entier ou changements.
+    pub fn show_file_version(&mut self, selected: usize, base: Option<usize>, show_content: bool) {
+        let Some(mut view) = self.file_view.clone() else {
+            return;
+        };
+        view.selected = selected.min(view.versions.len().saturating_sub(1));
+        view.base = base;
+        view.show_content = show_content;
+        // On affiche tout de suite la nouvelle position ; le texte suit en arrière-plan.
+        self.file_view = Some(view.clone());
+        self.load_file_view(view, false);
+    }
+
+    fn load_file_view(&mut self, view: FileView, with_history: bool) {
+        let (sender, receiver) = channel();
+        let repo = self.repo.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(load_file_view(&repo, view, with_history));
+        });
+        // Remplacer le récepteur abandonne la lecture précédente : si l'on fait
+        // glisser la barre de temps, seule la dernière position compte.
+        self.file_loading = Some(receiver);
+    }
+
+    fn poll_file_view(&mut self) {
+        let Some(receiver) = &self.file_loading else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(view)) => {
+                self.file_loading = None;
+                self.file_view = Some(view);
+            }
+            Ok(Err(error)) => {
+                self.file_loading = None;
+                self.fail(error);
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.file_loading = None,
+        }
+    }
+
+    /// Remet le fichier comme à cette version (annulable, comme toute action).
+    pub fn restore_file_version(&mut self, path: &str, version: &FileVersion) {
+        let path = path.to_string();
+        let version = version.clone();
+        self.run("Retour à cette version", OnSuccess::Nothing, move |repo| {
+            repo.restore_file_version(&path, &version)
+        });
+    }
+
     /// Récupère le résultat de l'action en cours, s'il est arrivé.
     fn poll_action(&mut self) {
         let Some(running) = &self.action else {
@@ -840,5 +980,50 @@ pub(crate) mod tests {
         assert!(ws.merge.is_none());
         let content = std::fs::read_to_string(ws.repo.root().join("menu.txt")).unwrap();
         assert_eq!(content.trim_end(), "Menu du jour : pizza");
+    }
+
+    #[test]
+    fn voyager_dans_les_versions_d_un_fichier() {
+        let mut ws = conflict_workspace("versions-fichier");
+        assert!(ws.tracked.contains(&"menu.txt".to_string()));
+        ws.open_file_history("menu.txt");
+        ws.wait_until_idle();
+        assert_eq!(ws.page, Page::FileHistory);
+        let view = ws.file_view.clone().expect("versions lues");
+        assert_eq!(view.versions.len(), 2);
+        assert_eq!(view.selected, 1, "on commence sur la plus récente");
+        let added: Vec<&str> = view
+            .diff
+            .iter()
+            .filter(|l| l.kind == rewind_core::DiffLineKind::Added)
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(added, ["Menu du jour : pizza"]);
+
+        // Recul d'une version, fichier entier.
+        ws.show_file_version(0, None, true);
+        ws.wait_until_idle();
+        let view = ws.file_view.clone().unwrap();
+        assert_eq!(view.content.trim_end(), "Menu du jour");
+
+        // Revenir à cette version : seul le fichier change, et c'est annulable.
+        ws.restore_file_version("menu.txt", &view.versions[0]);
+        ws.wait_until_idle();
+        let content = std::fs::read_to_string(ws.repo.root().join("menu.txt")).unwrap();
+        assert_eq!(content.trim_end(), "Menu du jour");
+        assert_eq!(ws.timeline.len(), 1);
+    }
+
+    #[test]
+    fn un_fichier_jamais_commite_n_a_pas_de_versions() {
+        let mut ws = conflict_workspace("sans-versions");
+        std::fs::write(ws.repo.root().join("nouveau.txt"), "x").unwrap();
+        ws.open_file_history("nouveau.txt");
+        ws.wait_until_idle();
+        assert!(ws.file_view.is_none());
+        assert!(ws
+            .notice
+            .as_ref()
+            .is_some_and(|n| !n.ok && n.text.contains("jamais")));
     }
 }

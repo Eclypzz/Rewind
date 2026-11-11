@@ -82,8 +82,13 @@ d'une fusion (les deux versions côte à côte, un bouton par décision) :
 
 ![La résolution des conflits dans l'application](docs/gui-conflits.png)
 
-Le commit fautif, les versions d'un fichier, l'assemblage et le rebase sont pour
-l'instant dans le terminal.
+… et les versions de n'importe quel fichier suivi : une barre de temps pour voyager de
+l'une à l'autre, ce que chacune a changé (ou la comparaison avec une autre), et un bouton
+pour y revenir (clic droit sur un fichier de la page Fichiers, ou page « Versions ») :
+
+![Les versions d'un fichier dans l'application](docs/gui-versions.png)
+
+Le commit fautif, l'assemblage et le rebase sont pour l'instant dans le terminal.
 Options : `rewind-gui <dossier>`, `--bac-a-sable`, `--page arbre`.
 
 ### Essayer sans risque : le bac à sable

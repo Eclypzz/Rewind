@@ -79,6 +79,20 @@ fn capturer_l_interface() {
     capture(ws, Page::FileHistory, &path);
     println!("Capture écrite : {}", path.display());
 
+    // L'assemblage : connexion v1 + la dernière version de couleurs, aperçu calculé.
+    let mut ws = Workspace::new(Repo::discover(&dir).unwrap());
+    ws.start_assembly("connexion");
+    ws.wait_until_idle();
+    ws.assembly_choose_version(0, 0);
+    ws.assembly_choose_branch(1, "couleurs");
+    ws.wait_until_idle();
+    let last = ws.assembly.versions[1].len() - 1;
+    ws.assembly_choose_version(1, last);
+    ws.wait_until_idle();
+    let path = docs.join("gui-assembler.png");
+    capture(ws, Page::Assemble, &path);
+    println!("Capture écrite : {}", path.display());
+
     // Une recherche du commit fautif en cours, sur un autre bac à sable.
     let ws = crate::state::tests::sandbox_bisect("capture-bisect");
     let path = docs.join("gui-commit-fautif.png");
@@ -184,4 +198,27 @@ fn le_commit_fautif_se_trouve_a_la_souris() {
     harness.run();
     harness.get_by_label("Coupable trouvé");
     harness.get_by_label("Optimisation du calcul du panier");
+}
+
+/// La confirmation d'un rebase, validée d'un clic.
+#[test]
+fn le_rebase_se_confirme_a_la_souris() {
+    let mut ws = crate::state::tests::rebase_workspace("souris-rebase");
+    ws.ask_rebase("main");
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(1240.0, 760.0))
+        .build_state(
+            |ctx: &egui::Context, ws: &mut Workspace| {
+                theme::apply(ctx);
+                views::workspace(ctx, ws);
+            },
+            ws,
+        );
+    harness.run();
+    harness.get_by_label("Rebaser").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    let root = harness.state().repo.root().to_path_buf();
+    let menu = std::fs::read_to_string(root.join("menu.txt")).unwrap();
+    assert_eq!(menu.trim_end(), "Menu du jour : pizza");
 }

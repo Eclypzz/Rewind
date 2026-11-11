@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::background::Pending;
 use rewind_core::{
     create_sandbox, BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError,
-    JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RecentRepos, Repo, RepoStatus,
-    RestorePreview, Side, Version, SANDBOX_TEST_COMMAND,
+    JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RebasePreview, RecentRepos,
+    Repo, RepoStatus, RestorePreview, Side, Version, SANDBOX_TEST_COMMAND,
 };
 
 /// Délai entre deux relectures du dépôt.
@@ -50,6 +50,8 @@ pub enum Page {
     FileHistory,
     /// La recherche du commit qui a cassé quelque chose.
     Bisect,
+    /// Assembler deux versions de fonctionnalités dans une branche d'essai.
+    Assemble,
 }
 
 /// Une fenêtre de confirmation ouverte par-dessus la page.
@@ -75,10 +77,40 @@ pub enum Dialog {
         preview: PushPreview,
     },
     AbortMerge,
+    Rebase {
+        preview: RebasePreview,
+    },
     RestoreFile {
         path: String,
         version: FileVersion,
     },
+}
+
+/// L'assemblage en préparation : une branche et une version de chaque côté.
+/// Les tableaux `[_; 2]` rangent les deux côtés : 0 = la première, 1 = la seconde.
+#[derive(Default)]
+pub struct AssemblyDraft {
+    pub branches: [Option<String>; 2],
+    /// Les versions de chaque branche, de la plus ancienne à la plus récente.
+    pub versions: [Vec<Version>; 2],
+    /// La version choisie de chaque côté (indice dans `versions`).
+    pub chosen: [Option<usize>; 2],
+    /// Le nom de la branche d'essai (proposé, modifiable).
+    pub name: String,
+    /// Ce que donnerait l'assemblage, calculé sans rien toucher.
+    pub preview: Option<MergePreview>,
+}
+
+impl AssemblyDraft {
+    /// (commit, libellé) de la version choisie d'un côté : « connexion v2 ».
+    pub fn choice(&self, side: usize) -> Option<(String, String)> {
+        let branch = self.branches[side].as_ref()?;
+        let version = self.versions[side].get(self.chosen[side]?)?;
+        Some((
+            version.commit.clone(),
+            format!("{branch} v{}", version.number),
+        ))
+    }
 }
 
 /// Nombre de versions proposées comme « la dernière qui marchait ».
@@ -271,6 +303,10 @@ pub struct Workspace {
     good_loading: Pending<Result<Vec<Version>, GitError>>,
     /// La commande qui teste le projet, pour le mode automatique.
     pub bisect_command: String,
+    /// L'assemblage en préparation.
+    pub assembly: AssemblyDraft,
+    assembly_versions: [Pending<Result<Vec<Version>, GitError>>; 2],
+    assembly_preview: Pending<Result<MergePreview, GitError>>,
 }
 
 /// Ce que rapporte une action réussie : son message, et pour la recherche du
@@ -326,6 +362,9 @@ impl Workspace {
             good_versions: Vec::new(),
             good_loading: Pending::default(),
             bisect_command: String::new(),
+            assembly: AssemblyDraft::default(),
+            assembly_versions: Default::default(),
+            assembly_preview: Pending::default(),
         };
         // À l'ouverture, on attend la première lecture : la fenêtre s'affiche remplie.
         workspace.refresh();
@@ -373,6 +412,8 @@ impl Workspace {
         self.loading.is_running()
             || self.file_loading.is_running()
             || self.good_loading.is_running()
+            || self.assembly_versions.iter().any(Pending::is_running)
+            || self.assembly_preview.is_running()
     }
 
     /// Range dans l'état le résultat d'une relecture, sauf s'il est dépassé.
@@ -424,6 +465,7 @@ impl Workspace {
     pub fn tick(&mut self) {
         self.poll_action();
         self.poll_file_view();
+        self.poll_assembly();
         match self.good_loading.poll() {
             Some(Ok(versions)) => self.good_versions = versions,
             Some(Err(error)) => self.fail(error),
@@ -764,6 +806,105 @@ impl Workspace {
     pub fn close_bisect(&mut self) {
         self.bisect = None;
         self.go_to(Page::Bisect);
+    }
+
+    // --- Le rebase. ---
+
+    /// Montre ce que ferait le rebase de la branche actuelle sur `onto`.
+    pub fn ask_rebase(&mut self, onto: &str) {
+        match self.repo.rebase_preview(onto) {
+            Ok(preview) if preview.up_to_date => {
+                self.notice = Some(Notice {
+                    ok: true,
+                    text: format!(
+                        "Rien à rebaser : {} part déjà du dernier commit de {onto}.",
+                        preview.branch
+                    ),
+                })
+            }
+            Ok(preview) => self.dialog = Some(Dialog::Rebase { preview }),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    pub fn rebase(&mut self, onto: &str) {
+        let onto = onto.to_string();
+        self.run("Rebase", OnSuccess::Nothing, move |repo| repo.rebase(&onto));
+    }
+
+    // --- L'assemblage de deux versions. ---
+
+    /// Ouvre la page d'assemblage, avec `first` comme première branche.
+    pub fn start_assembly(&mut self, first: &str) {
+        self.assembly = AssemblyDraft::default();
+        self.go_to(Page::Assemble);
+        self.assembly_choose_branch(0, first);
+    }
+
+    /// Choisit la branche d'un côté ; ses versions arrivent en arrière-plan.
+    pub fn assembly_choose_branch(&mut self, side: usize, branch: &str) {
+        self.assembly.branches[side] = Some(branch.to_string());
+        self.assembly.versions[side].clear();
+        self.assembly.chosen[side] = None;
+        self.assembly.preview = None;
+        let repo = self.repo.clone();
+        let branch = branch.to_string();
+        self.assembly_versions[side].start(move || repo.branch_versions(&branch, VERSIONS_LIMIT));
+    }
+
+    /// Choisit la version d'un côté. Dès que les deux sont choisies, rewind
+    /// propose un nom et calcule l'aperçu.
+    pub fn assembly_choose_version(&mut self, side: usize, index: usize) {
+        self.assembly.chosen[side] = Some(index);
+        self.assembly.preview = None;
+        let (Some((first, first_label)), Some((second, second_label))) =
+            (self.assembly.choice(0), self.assembly.choice(1))
+        else {
+            return;
+        };
+        // Nom proposé : « essai-connexion-v1-couleurs-v2 ».
+        self.assembly.name = format!("essai-{first_label}-{second_label}").replace(' ', "-");
+        let repo = self.repo.clone();
+        self.assembly_preview
+            .start(move || repo.assembly_preview(&first, &first_label, &second, &second_label));
+    }
+
+    /// Crée la branche d'essai et y assemble les deux versions (annulable).
+    pub fn assemble(&mut self) {
+        let (Some(first_branch), Some((first, first_label)), Some((second, second_label))) = (
+            self.assembly.branches[0].clone(),
+            self.assembly.choice(0),
+            self.assembly.choice(1),
+        ) else {
+            return;
+        };
+        let name = self.assembly.name.trim().to_string();
+        let select = OnSuccess::Select(name.clone());
+        self.run("Assemblage", select, move |repo| {
+            repo.assemble(
+                &name,
+                &first_branch,
+                &first,
+                &first_label,
+                &second,
+                &second_label,
+            )
+        });
+    }
+
+    fn poll_assembly(&mut self) {
+        for side in 0..2 {
+            match self.assembly_versions[side].poll() {
+                Some(Ok(versions)) => self.assembly.versions[side] = versions,
+                Some(Err(error)) => self.fail(error),
+                None => {}
+            }
+        }
+        match self.assembly_preview.poll() {
+            Some(Ok(preview)) => self.assembly.preview = Some(preview),
+            Some(Err(error)) => self.fail(error),
+            None => {}
+        }
     }
 
     // --- Les versions d'un fichier. ---
@@ -1225,5 +1366,113 @@ pub(crate) mod tests {
         assert!(ws.bisect.is_none());
         assert_eq!(ws.repo.run(&["rev-parse", "HEAD"]).unwrap(), head);
         assert_eq!(ws.repo.current_branch().as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn assembler_deux_versions_dans_une_branche_d_essai() {
+        let mut ws = clean_sandbox("assemblage");
+        ws.start_assembly("connexion");
+        ws.wait_until_idle();
+        assert_eq!(ws.page, Page::Assemble);
+        // connexion v1 : le formulaire, sans la vérification du mot de passe (v2).
+        let v1 = ws.assembly.versions[0]
+            .iter()
+            .position(|v| v.subject == "Formulaire de connexion")
+            .unwrap();
+        ws.assembly_choose_version(0, v1);
+        ws.assembly_choose_branch(1, "couleurs");
+        ws.wait_until_idle();
+        let last = ws.assembly.versions[1].len() - 1;
+        ws.assembly_choose_version(1, last);
+        ws.wait_until_idle();
+        assert!(ws.assembly.preview.is_some(), "aperçu calculé");
+        assert!(ws
+            .assembly
+            .name
+            .starts_with("essai-connexion-v1-couleurs-v"));
+
+        let name = ws.assembly.name.clone();
+        ws.assemble();
+        ws.wait_until_idle();
+        assert_eq!(ws.repo.current_branch(), Some(name.clone()));
+        assert_eq!(ws.selected_branch, Some(name));
+        let root = ws.repo.root().to_path_buf();
+        assert!(root.join("connexion.html").exists(), "connexion v1 est là");
+        assert!(!root.join("connexion.js").exists(), "mais pas sa v2");
+        assert_eq!(
+            ws.timeline.len(),
+            1,
+            "une seule action, annulable d'un coup"
+        );
+    }
+
+    /// Le dépôt des conflits, plus une branche `f2` partie de l'ancien menu, qui
+    /// ajoute un dessert (aucun conflit avec `main`). On est sur `f2`.
+    pub(crate) fn rebase_workspace(name: &str) -> Workspace {
+        let ws = conflict_workspace(name);
+        let root = ws.repo.root().to_path_buf();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@exemple.fr"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["switch", "-q", "-c", "f2", "main~1"]);
+        std::fs::write(root.join("dessert.txt"), "Tarte\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "Dessert"]);
+        Workspace::new(Repo::discover(&root).unwrap())
+    }
+
+    #[test]
+    fn rebaser_la_branche_actuelle_apres_un_apercu() {
+        let mut ws = rebase_workspace("rebase");
+        ws.ask_rebase("main");
+        let Some(Dialog::Rebase { preview }) = &ws.dialog else {
+            panic!("aperçu attendu");
+        };
+        assert_eq!(preview.commits, ["Dessert"]);
+        assert!(preview.likely_conflicts.is_empty());
+
+        ws.dialog = None;
+        ws.rebase("main");
+        ws.wait_until_idle();
+        assert!(ws.notice.as_ref().is_some_and(|n| n.ok));
+        let root = ws.repo.root();
+        let menu = std::fs::read_to_string(root.join("menu.txt")).unwrap();
+        assert_eq!(
+            menu.trim_end(),
+            "Menu du jour : pizza",
+            "parti du dernier main"
+        );
+        assert!(root.join("dessert.txt").exists());
+        assert_eq!(ws.timeline.len(), 1, "annulable");
+    }
+
+    #[test]
+    fn un_rebase_qui_coincerait_ne_touche_a_rien() {
+        let mut ws = conflict_workspace("rebase-conflit");
+        // Une copie du chemin : la closure n'emprunte donc pas `ws`, qu'on modifie après.
+        let root = ws.repo.root().to_path_buf();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        git(&["switch", "-q", "f1"]);
+        let before = git(&["rev-parse", "HEAD"]).stdout;
+        ws.rebase("main");
+        ws.wait_until_idle();
+        assert!(ws.notice.as_ref().is_some_and(|n| !n.ok), "refusé");
+        assert_eq!(git(&["rev-parse", "HEAD"]).stdout, before);
+        assert!(ws.merge.is_none());
     }
 }

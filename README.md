@@ -94,7 +94,13 @@ lancer ta commande de test sur chacune :
 
 ![La recherche du commit fautif dans l'application](docs/gui-commit-fautif.png)
 
-L'assemblage et le rebase sont pour l'instant dans le terminal.
+… et l'assemblage de deux versions qui n'ont jamais coexisté, dans une branche d'essai
+(aperçu calculé dès que les deux versions sont choisies) :
+
+![L'assemblage de deux versions dans l'application](docs/gui-assembler.png)
+
+Le rebase se lance d'un clic droit sur une branche (« Rebaser la branche actuelle
+dessus »), après un aperçu des commits rejoués. Toutes les actions restent annulables.
 Options : `rewind-gui <dossier>`, `--bac-a-sable`, `--page arbre`.
 
 ### Essayer sans risque : le bac à sable

@@ -158,10 +158,10 @@ Scénarios couverts par des tests automatisés :
   la carte graphique, sans navigateur embarqué (Tauri embarque WebView2, bien plus
   gourmand en mémoire). Première version : fichiers, arbre en bulles avec menu au clic
   droit, chronologie, annuler, pull / push, choix du dépôt, sauvegarde auto ; Git tourne
-  en arrière-plan (la fenêtre ne gèle jamais). Portage des fonctions avancées en cours :
-  conflits ✅, versions d'un fichier (barre de temps, comparaison, retour) ✅, commit
-  fautif (à la main ou automatique) ✅ ; assemblage et rebase restent dans le terminal
-  pour l'instant.
+  en arrière-plan (la fenêtre ne gèle jamais). Fonctions avancées portées ✅ : conflits,
+  versions d'un fichier (barre de temps, comparaison, retour), commit fautif (à la main
+  ou automatique), assemblage, rebase. Restent propres au terminal : l'historique Git
+  (commits perdus), les ombres et la corbeille des branches.
 - **V3** (IA) : repoussée après l'interface graphique.
 - **Idée à placer (après la V2)** : notes liées aux fichiers et documentation vivante
   (détail ci-dessous)

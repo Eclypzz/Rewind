@@ -164,7 +164,8 @@ Scénarios couverts par des tests automatisés :
   commits perdus, sauvegardes auto, corbeille des branches) : l'application fait
   désormais tout ce que fait le terminal.
 - **V3** (IA) : repoussée après l'interface graphique.
-- **Idée à placer (après la V2)** : notes liées aux fichiers et documentation vivante
+- **Plugin rewind-notes** (décidé le 12/11/2026) : les notes liées aux fichiers et la
+  documentation vivante forment un plugin à part entière, pas une version de rewind
   (détail ci-dessous)
 - **HUD cliquable** ✅ (première version, novembre 2026) : tout raccourci affiché est un
   bouton (détecté à l'écran : touche sur fond gris), fichiers, lignes des listes, onglets,
@@ -223,9 +224,19 @@ Scénarios couverts par des tests automatisés :
 
 **La V2 est terminée.**
 
-### Idée — Notes liées aux fichiers et documentation vivante
+### Plugin rewind-notes — Notes liées aux fichiers et documentation vivante
 
-Proposée le 10/11/2026, à placer dans la feuille de route après la V2.
+Proposée le 10/11/2026 ; le 12/11/2026, l'utilisateur décide d'en faire un **plugin à
+part entière**, séparé de rewind.
+
+**Forme envisagée** (à confirmer au démarrage) :
+- une crate à part, `notes/` (`rewind-notes`), qui ne dépend que de l'API publique de
+  `rewind-core` (par exemple `file_history` pour la détection d'obsolescence) : `core`
+  n'apprend rien des notes ;
+- branchée dans le terminal et dans l'application par une *feature* Cargo (`notes`) :
+  un plugin intégré à la compilation, simple et sûr, plutôt qu'un chargement dynamique
+  de bibliothèques (fragile en Rust, faute d'ABI stable) ;
+- rewind fonctionne exactement pareil sans lui.
 
 **Objectif** : attacher au code le *pourquoi* et le *comment s'en servir* (instructions,
 consignes, transmission entre développeurs), là où rewind montre déjà le *quand* et le

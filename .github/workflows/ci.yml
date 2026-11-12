@@ -1,0 +1,63 @@
+# Intégration continue : à chaque push (et pull request), GitHub compile rewind et
+# lance toutes les vérifications, sous Windows et sous Linux. Une croix rouge sur
+# GitHub signale tout de suite un commit qui casse quelque chose.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Un nouveau push annule la vérification encore en cours sur la même branche.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verifier:
+    name: Vérifier (${{ matrix.os }})
+    strategy:
+      # On veut le résultat des deux systèmes, même si l'un échoue.
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installer Rust (avec rustfmt et clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # Garde les dépendances compilées d'une fois sur l'autre : bien plus rapide.
+      - uses: Swatinem/rust-cache@v2
+
+      # Linux : les bibliothèques système dont la fenêtre egui a besoin pour compiler,
+      # et un pilote graphique logiciel (Mesa) pour les tests qui dessinent l'interface
+      # en mémoire sans carte graphique.
+      - name: Dépendances système (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libssl-dev mesa-vulkan-drivers
+
+      # Les tests créent de vrais dépôts : Git doit connaître une identité.
+      - name: Identité Git pour les tests
+        run: |
+          git config --global user.name "rewind CI"
+          git config --global user.email "ci@rewind.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Formatage (cargo fmt)
+        run: cargo fmt --all --check
+
+      - name: Lint (cargo clippy, aucun avertissement toléré)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace

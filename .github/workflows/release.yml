@@ -1,0 +1,96 @@
+# Versions téléchargeables : quand on pousse une étiquette (tag) `v…`, par exemple
+# `git tag v0.1.0` puis `git push origin v0.1.0`, GitHub compile rewind en mode
+# optimisé pour Windows et Linux, et publie les archives sur la page « Releases ».
+# Personne n'a besoin d'installer Rust pour essayer rewind.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # 1. Compiler sur chaque système et préparer une archive.
+  construire:
+    name: Construire (${{ matrix.os }})
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            cible: windows-x64
+          - os: ubuntu-latest
+            cible: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Dépendances système (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libssl-dev
+
+      # `--release` : le compilateur optimise (plus lent à compiler, bien plus rapide
+      # et plus léger à l'exécution).
+      - name: Compiler rewind et rewind-gui
+        run: cargo build --release -p rewind -p rewind-gui
+
+      - name: Archive Windows (.zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nom = "rewind-${{ github.ref_name }}-${{ matrix.cible }}"
+          New-Item -ItemType Directory $nom | Out-Null
+          Copy-Item target/release/rewind.exe, target/release/rewind-gui.exe, LICENSE, README.md $nom
+          Compress-Archive -Path $nom -DestinationPath "$nom.zip"
+
+      - name: Archive Linux (.tar.gz)
+        if: runner.os == 'Linux'
+        run: |
+          nom="rewind-${{ github.ref_name }}-${{ matrix.cible }}"
+          mkdir "$nom"
+          cp target/release/rewind target/release/rewind-gui LICENSE README.md "$nom"
+          tar czf "$nom.tar.gz" "$nom"
+
+      # L'archive passe à l'étape suivante.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rewind-${{ matrix.cible }}
+          path: rewind-${{ github.ref_name }}-${{ matrix.cible }}.*
+
+  # 2. Une fois les deux archives prêtes, créer la Release avec les deux à la fois
+  #    (deux tâches qui créeraient chacune la Release risqueraient de se gêner).
+  publier:
+    name: Publier la Release
+    needs: construire
+    runs-on: ubuntu-latest
+    # Écrire sur la page Releases du dépôt.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: rewind ${{ github.ref_name }}
+          files: archives/*
+          generate_release_notes: true
+          body: |
+            **Windows** : télécharge le `.zip`, décompresse-le, puis lance `rewind-gui.exe`
+            (l'application) ou `rewind.exe` dans un terminal (le HUD). Il faut Git installé.
+            Windows peut afficher « Windows a protégé votre ordinateur » : l'exécutable
+            n'est pas signé. Clique sur « Informations complémentaires », puis « Exécuter quand même ».
+
+            **Linux** : télécharge le `.tar.gz`, puis `tar xzf` et lance `./rewind` ou `./rewind-gui`.
+
+            Licence : PolyForm Noncommercial 1.0.0 (pas d'usage commercial).

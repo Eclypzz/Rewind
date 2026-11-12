@@ -47,6 +47,22 @@ rewind part d'une règle simple :
 
 ## Installation
 
+### Télécharger (sans installer Rust)
+
+Sur la page [Releases](https://github.com/Eclypzz/rewind/releases), prends l'archive de
+ton système (Windows `.zip` ou Linux `.tar.gz`) et décompresse-la. Elle contient
+`rewind` (le HUD, à lancer dans un terminal) et `rewind-gui` (l'application). Il faut
+seulement [Git](https://git-scm.com) 2.31 ou plus récent.
+
+Sous Windows, un avertissement « Windows a protégé votre ordinateur » peut s'afficher :
+les exécutables ne sont pas signés (une signature coûte cher). « Informations
+complémentaires », puis « Exécuter quand même ».
+
+Les archives sont construites automatiquement par GitHub Actions à chaque nouvelle
+étiquette `v…` ([release.yml](.github/workflows/release.yml)).
+
+### Compiler soi-même
+
 Il faut [Rust](https://rustup.rs) (une version stable récente) et
 [Git](https://git-scm.com) 2.31 ou plus récent.
 

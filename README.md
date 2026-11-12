@@ -275,4 +275,6 @@ Le détail est dans [`SCOPE.md`](SCOPE.md).
 
 ## Licence
 
-[MIT](LICENSE)
+[PolyForm Noncommercial 1.0.0](LICENSE) : le code est disponible pour le lire, l'utiliser,
+le modifier et le partager, **sans usage commercial**. Le vendre ou l'intégrer dans un
+produit payant demande une licence commerciale : contacte l'auteur.

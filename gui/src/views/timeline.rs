@@ -180,6 +180,22 @@ fn trash_tab(ui: &mut egui::Ui, ws: &mut Workspace) {
         .color(DIM),
     );
     ui.add_space(8.0);
+    // Projet recloné ou dossier recréé : des sauvegardes attendent hors du dépôt.
+    if ws.missing_backups > 0 {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ {} sauvegarde(s) retrouvée(s) hors du dépôt (projet supprimé ou recloné ?)",
+                    ws.missing_backups
+                ))
+                .color(YELLOW),
+            );
+            if ui.button("Les récupérer").clicked() {
+                ws.import_backups();
+            }
+        });
+        ui.add_space(6.0);
+    }
     if ws.trash.is_empty() {
         ui.label(RichText::new(empty_or_loading(ws, "La corbeille est vide.")).color(DIM));
         return;

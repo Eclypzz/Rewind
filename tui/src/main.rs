@@ -128,7 +128,7 @@ fn start_watch(arguments: Vec<String>) -> ExitCode {
         eprintln!("rewind watch : aucun dépôt à protéger. Essaie `rewind watch <dossier>`.");
         return ExitCode::FAILURE;
     }
-    watch::Watcher::new(repos).run(app::unix_now)
+    watch::Watcher::new(repos, rewind_core::default_backup_dir()).run(app::unix_now)
 }
 
 /// Enchaîne les dépôts : choix (si besoin), travail, et retour au choix avec `o`.

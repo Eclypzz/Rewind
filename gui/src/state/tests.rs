@@ -507,3 +507,48 @@ fn une_branche_supprimee_ressort_de_la_corbeille() {
         .iter()
         .any(|n| n.branch.name == "essai" && n.archived.is_none()));
 }
+
+#[test]
+fn un_projet_reclone_recupere_ses_sauvegardes_hors_du_depot() {
+    let base = std::env::temp_dir().join(format!("rewind-gui-copies-{}", std::process::id()));
+    let project = "https://exemple.fr/menu.git";
+    let with_origin = |name: &str| {
+        let mut ws = conflict_workspace(name);
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(ws.repo.root())
+            .args(["remote", "add", "origin", project])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        ws.backup = Some(base.clone());
+        ws
+    };
+
+    // Premier dossier : du travail non commité, sauvegardé et copié hors du dépôt.
+    let mut first = with_origin("copie-a");
+    std::fs::write(
+        first.repo.root().join("menu.txt"),
+        "Menu du jour : quiche\n",
+    )
+    .unwrap();
+    first.tick();
+    first.wait_until_idle();
+    assert!(
+        first.repo.backup_dir(&base).exists(),
+        "copiée hors du dépôt"
+    );
+
+    // « Reclonage » : un autre dossier du même projet.
+    let mut second = with_origin("copie-b");
+    open_tab(&mut second, TimelineTab::Trash);
+    assert_eq!(second.missing_backups, 1);
+
+    second.import_backups();
+    second.wait_until_idle();
+    assert_eq!(second.missing_backups, 0);
+    let entry = second.trash.first().cloned().expect("dans la corbeille");
+    assert!(entry.kept);
+    assert_eq!(entry.branch, "main");
+}

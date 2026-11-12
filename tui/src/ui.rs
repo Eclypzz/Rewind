@@ -903,6 +903,20 @@ fn draw_saves(frame: &mut Frame, area: Rect, app: &App, block: Block) {
 
 /// Onglet « Corbeille » : les ombres des branches supprimées.
 fn draw_trash(frame: &mut Frame, area: Rect, app: &App, block: Block) {
+    // Des sauvegardes retrouvées hors du dépôt (projet recloné) : on propose de les
+    // récupérer, en bas du cadre. La touche, noire sur gris, est aussi cliquable.
+    let block = if app.missing_backups > 0 {
+        block.title_bottom(Line::from(vec![
+            " i ".black().on_gray(),
+            format!(
+                " récupérer {} sauvegarde(s) retrouvée(s) hors du dépôt ",
+                app.missing_backups
+            )
+            .yellow(),
+        ]))
+    } else {
+        block
+    };
     if app.trash.is_empty() {
         let text = vec![
             Line::default(),
@@ -2207,6 +2221,47 @@ mod tests {
         assert!(app.last_action().unwrap().starts_with("Ramener main sur"));
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn un_projet_reclone_recupere_ses_sauvegardes_hors_du_depot() {
+        let base = std::env::temp_dir().join(format!(
+            "rewind-ui-copies-{}-{}",
+            std::process::id(),
+            crate::app::unix_now()
+        ));
+        let project = "https://exemple.fr/boutique.git";
+
+        // Premier dossier : du travail non commité, sauvegardé et copié hors du dépôt.
+        let first = demo_repo();
+        git(&first, &["remote", "add", "origin", project]);
+        let mut app = App::new(Repo::discover(&first).unwrap());
+        app.backup = Some(base.clone());
+        app.autosave();
+
+        // « Reclonage » : un autre dossier du même projet, sans ces sauvegardes.
+        let second = demo_repo();
+        git(&second, &["remote", "add", "origin", project]);
+        let mut app = App::new(Repo::discover(&second).unwrap());
+        app.backup = Some(base.clone());
+
+        // t, puis ⇥ ⇥ ⇥ : la corbeille propose de les récupérer.
+        press(&mut app, KeyCode::Char('t'));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Tab);
+        }
+        let screen = render(&app, 110, 22);
+        println!("--- Corbeille d'un projet recloné ---\n{screen}");
+        assert!(screen.contains("récupérer 1 sauvegarde(s) retrouvée(s) hors du dépôt"));
+
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.trash.len(), 1, "la sauvegarde est dans la corbeille");
+        assert!(app.trash[0].kept);
+        assert_eq!(app.missing_backups, 0, "plus rien à récupérer");
+
+        for dir in [first, second, base] {
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     #[test]

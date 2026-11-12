@@ -10,10 +10,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::background::Pending;
 use rewind_core::{
-    create_sandbox, BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError,
-    GitHistoryEntry, JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RebasePreview,
-    RecentRepos, Repo, RepoStatus, RestorePreview, ShadowSave, Side, TrashEntry, Version,
-    SANDBOX_TEST_COMMAND,
+    create_sandbox, default_backup_dir, BisectStep, BranchNode, DiffLine, FileEntry, FileVersion,
+    GitError, GitHistoryEntry, JournalEntry, MergeKind, MergePreview, MergeState, PushPreview,
+    RebasePreview, RecentRepos, Repo, RepoStatus, RestorePreview, ShadowSave, Side, TrashEntry,
+    Version, SANDBOX_TEST_COMMAND,
 };
 
 /// Délai entre deux relectures du dépôt.
@@ -146,12 +146,19 @@ struct Reading {
     last_save: Option<Option<u64>>,
 }
 
-/// Relit tout le dépôt (et sauvegarde dans l'ombre si `autosave`).
+/// Relit tout le dépôt (et, si `autosave`, sauvegarde dans l'ombre et copie hors
+/// du dépôt dans `backup`).
 /// Fonction libre, sans `&self` : elle peut tourner dans n'importe quel fil.
-fn read_repo(repo: &Repo, generation: u64, selected: Option<String>, autosave: bool) -> Reading {
+fn read_repo(
+    repo: &Repo,
+    generation: u64,
+    selected: Option<String>,
+    autosave: bool,
+    backup: Option<&Path>,
+) -> Reading {
     let last_save = autosave.then(|| {
-        let _ = repo.autosave();
-        let _ = repo.sweep_shadows(unix_now());
+        // Sauvegarde, corbeille et copie hors du dépôt : voir `Repo::protect`.
+        let _ = repo.protect(unix_now(), backup);
         repo.current_branch()
             .and_then(|b| repo.shadow_saves(&b, 1).ok())
             .and_then(|saves| saves.first().map(|s| s.timestamp))
@@ -238,7 +245,11 @@ pub struct Workspace {
     pub git_history: Vec<GitHistoryEntry>,
     pub saves: Vec<ShadowSave>,
     pub trash: Vec<TrashEntry>,
+    /// Les sauvegardes retrouvées hors du dépôt, absentes d'ici (dépôt recloné).
+    pub missing_backups: usize,
     tab_loading: Pending<Result<Option<TabData>, GitError>>,
+    /// Où copier les sauvegardes hors du dépôt (`None` : pas de copie).
+    pub backup: Option<PathBuf>,
 }
 
 /// Ce que rapporte une action réussie : son message, et pour la recherche du
@@ -301,7 +312,14 @@ impl Workspace {
             git_history: Vec::new(),
             saves: Vec::new(),
             trash: Vec::new(),
+            missing_backups: 0,
             tab_loading: Pending::default(),
+            // Les tests n'écrivent jamais dans le dossier de l'utilisateur : pas de copie.
+            backup: if cfg!(test) {
+                None
+            } else {
+                default_backup_dir()
+            },
         };
         // À l'ouverture, on attend la première lecture : la fenêtre s'affiche remplie.
         workspace.refresh();
@@ -322,6 +340,7 @@ impl Workspace {
             self.generation,
             self.selected_branch.clone(),
             false,
+            None,
         );
         self.apply(reading);
     }
@@ -340,8 +359,9 @@ impl Workspace {
         let repo = self.repo.clone();
         let generation = self.generation;
         let selected = self.selected_branch.clone();
+        let backup = self.backup.clone();
         self.loading
-            .start(move || read_repo(&repo, generation, selected, autosave));
+            .start(move || read_repo(&repo, generation, selected, autosave, backup.as_deref()));
     }
 
     /// Vrai pendant qu'une relecture tourne en arrière-plan.
@@ -410,7 +430,10 @@ impl Workspace {
         match self.tab_loading.poll() {
             Some(Ok(Some(TabData::Git(entries)))) => self.git_history = entries,
             Some(Ok(Some(TabData::Saves(saves)))) => self.saves = saves,
-            Some(Ok(Some(TabData::Trash(trash)))) => self.trash = trash,
+            Some(Ok(Some(TabData::Trash(trash, missing)))) => {
+                self.trash = trash;
+                self.missing_backups = missing;
+            }
             Some(Err(error)) => self.fail(error),
             Some(Ok(None)) | None => {}
         }

@@ -97,6 +97,18 @@ l'ombre de sa branche ; les sauvegardes se retrouvent ensuite dans la chronologi
 (onglet « Sauvegardes auto »). Pour qu'il démarre avec Windows, place un raccourci
 vers `rewind watch --recents` dans le dossier `shell:startup` (Win + R, puis ce nom).
 
+### Même si le dossier disparaît : la copie hors du dépôt
+
+Les sauvegardes vivent dans le dossier `.git` du projet : supprimer le dossier, ou
+recloner le projet, les emporterait. rewind en garde donc une copie dans
+`%APPDATA%\rewind\sauvegardes` (`~/.config/rewind/sauvegardes` sous Linux), un petit
+dépôt Git par projet, mis à jour après chaque sauvegarde.
+
+Rouvre le projet recloné avec rewind : l'onglet « Corbeille » de la chronologie
+annonce les sauvegardes retrouvées (`i` dans le terminal, « Les récupérer » dans
+l'application). Le projet est reconnu par l'adresse de son dépôt distant (`origin`),
+ou, sans distant, par le chemin de son dossier.
+
 ### L'application graphique
 
 rewind existe aussi en vraie application, avec la carte du projet en bulles :
@@ -258,7 +270,9 @@ C'est ce qui permet de dessiner la carte du projet.
 - **Les fichiers ignorés** par `.gitignore` ne sont pas sauvegardés.
 
 Les snapshots restent **locaux** : un `git push` normal n'envoie pas `refs/rewind/`.
-Ils peuvent contenir le contenu de tes fichiers non commités, secrets compris.
+Ils peuvent contenir le contenu de tes fichiers non commités, secrets compris. Il en
+va de même pour la copie hors du dépôt, qui reste sur ton ordinateur, dans ton
+dossier utilisateur.
 
 ## Architecture
 

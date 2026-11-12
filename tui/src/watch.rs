@@ -4,9 +4,10 @@
 //! 30 secondes, mais seulement pendant qu'il est ouvert. `rewind watch` fait la
 //! même chose en tâche de fond, pour un ou plusieurs dépôts, jusqu'à `Ctrl+C`.
 //!
-//! Tout le travail Git est déjà dans `core` (`autosave`, `sweep_shadows`) : ce
+//! Tout le travail Git est déjà dans `core` (`Repo::protect`) : ce
 //! module ne fait que la boucle et l'affichage.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use rewind_core::Repo;
@@ -17,11 +18,13 @@ pub const INTERVAL: Duration = Duration::from_secs(30);
 /// Les dépôts surveillés.
 pub struct Watcher {
     repos: Vec<Repo>,
+    /// Où copier les sauvegardes hors du dépôt (`None` : pas de copie).
+    backup: Option<PathBuf>,
 }
 
 impl Watcher {
-    pub fn new(repos: Vec<Repo>) -> Self {
-        Watcher { repos }
+    pub fn new(repos: Vec<Repo>, backup: Option<PathBuf>) -> Self {
+        Watcher { repos, backup }
     }
 
     /// Un tour de surveillance : pour chaque dépôt, sauvegarde le travail s'il a
@@ -33,7 +36,8 @@ impl Watcher {
         let mut messages = Vec::new();
         for repo in &self.repos {
             // Un dépôt en erreur (supprimé, verrouillé…) ne doit pas arrêter les autres.
-            match repo.autosave() {
+            // Sauvegarde, corbeille et copie hors du dépôt : voir `Repo::protect`.
+            match repo.protect(now, self.backup.as_deref()) {
                 Ok(Some(save)) => messages.push(format!(
                     "{} · {} : travail sauvegardé ({})",
                     repo.name(),
@@ -42,9 +46,6 @@ impl Watcher {
                 )),
                 Ok(None) => {}
                 Err(error) => messages.push(format!("{} : ⚠ {error}", repo.name())),
-            }
-            if let Err(error) = repo.sweep_shadows(now) {
-                messages.push(format!("{} : ⚠ corbeille : {error}", repo.name()));
             }
         }
         messages
@@ -92,7 +93,10 @@ mod tests {
     #[test]
     fn un_tour_sauvegarde_le_travail_en_cours_une_seule_fois() {
         let repo = sandbox("tour");
-        let watcher = Watcher::new(vec![repo]);
+        // Une copie hors du dépôt dans un dossier temporaire (jamais celui de l'utilisateur).
+        let backup =
+            std::env::temp_dir().join(format!("rewind-watch-copies-{}", std::process::id()));
+        let watcher = Watcher::new(vec![repo], Some(backup.clone()));
 
         // Le bac à sable a du travail non commité : il est sauvegardé.
         let messages = watcher.tick(crate::app::unix_now());
@@ -103,6 +107,7 @@ mod tests {
         );
         let repo = &watcher.repos[0];
         assert_eq!(repo.shadow_saves("main", 10).unwrap().len(), 1);
+        assert!(repo.backup_dir(&backup).exists(), "copiée hors du dépôt");
 
         // Rien n'a changé depuis : aucun nouveau message, aucune nouvelle sauvegarde.
         assert!(watcher.tick(crate::app::unix_now()).is_empty());
@@ -122,7 +127,7 @@ mod tests {
         // vraiment : sous Windows, les fichiers internes de Git sont en lecture seule.
         let moved = gone.root().with_extension("deplace");
         std::fs::rename(gone.root(), moved).unwrap();
-        let watcher = Watcher::new(vec![gone, kept]);
+        let watcher = Watcher::new(vec![gone, kept], None);
 
         let messages = watcher.tick(crate::app::unix_now());
         assert!(messages.iter().any(|m| m.contains('⚠')), "{messages:?}");
@@ -134,7 +139,7 @@ mod tests {
 
     #[test]
     fn le_message_de_demarrage_dit_quoi_et_comment_arreter() {
-        let watcher = Watcher::new(vec![sandbox("banniere")]);
+        let watcher = Watcher::new(vec![sandbox("banniere")], None);
         let banner = watcher.banner();
         assert!(banner.contains("rewind-bac-a-sable"), "{banner}");
         assert!(banner.contains("30 s"));

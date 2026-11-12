@@ -124,9 +124,14 @@ ombre de 1    ○──○──○──○──○──○     ← sauvegard
   `rewind watch --recents` sauvegarde toutes les 30 s sans le HUD, jusqu'à `Ctrl+C` ;
   un dépôt en erreur n'arrête pas les autres. Démarrage avec Windows : raccourci dans
   `shell:startup` (documenté, pas automatisé).
+- ✅ **Stockage hors du dépôt** (12/11/2026) : une copie des ombres dans un dépôt Git
+  nu par projet (`<config rewind>/sauvegardes/<projet>-<empreinte>`), mise à jour après
+  chaque sauvegarde (HUD, application, `rewind watch`). Projet reconnu par l'adresse de
+  `origin` (sinon le chemin du dossier). Dans un dépôt recloné, les sauvegardes absentes
+  sont proposées dans la corbeille et importées comme ombres gardées.
+  Limite : deux adresses différentes du même distant (https et ssh) donnent deux copies.
 - ⏳ Reste à faire : la **détection d'une branche fusionnée** (aujourd'hui, seule la
-  suppression d'une branche envoie son ombre en corbeille), et le **stockage hors du
-  dépôt** (« Plus tard » ci-dessus).
+  suppression d'une branche envoie son ombre en corbeille).
 
 ---
 

@@ -2,6 +2,7 @@
 //! Ce fichier ne dessine rien : c'est le rôle de `ui.rs`.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
@@ -9,9 +10,9 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use rewind_core::{
-    BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError, GitHistoryEntry,
-    JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RebasePreview, Repo,
-    RepoStatus, RestorePreview, ShadowSave, Side, TrashEntry, Version,
+    default_backup_dir, BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError,
+    GitHistoryEntry, JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RebasePreview,
+    Repo, RepoStatus, RestorePreview, ShadowSave, Side, TrashEntry, Version,
 };
 
 /// Nombre de versions proposées comme « dernière version qui marchait ».
@@ -382,6 +383,10 @@ pub struct App {
     pub shadows: Vec<String>,
     /// Date de la dernière sauvegarde automatique de la branche actuelle.
     pub last_save: Option<u64>,
+    /// Où copier les sauvegardes hors du dépôt (`None` : pas de copie).
+    pub backup: Option<PathBuf>,
+    /// Nombre de sauvegardes retrouvées hors du dépôt, absentes d'ici (dépôt recloné).
+    pub missing_backups: usize,
     /// Recherche du commit fautif : l'étape en cours, ou le résultat.
     pub bisect: Option<BisectStep>,
     /// Fusion en cours avec des conflits à résoudre.
@@ -437,6 +442,13 @@ impl App {
             trash_selected: 0,
             shadows: Vec::new(),
             last_save: None,
+            // Les tests n'écrivent jamais dans le dossier de l'utilisateur : pas de copie.
+            backup: if cfg!(test) {
+                None
+            } else {
+                default_backup_dir()
+            },
+            missing_backups: 0,
             bisect: None,
             merge: None,
             conflict_selected: 0,
@@ -528,7 +540,14 @@ impl App {
                         None => Vec::new(),
                     };
                 }
-                TimelineTab::Trash => self.trash = self.repo.trash().unwrap_or_default(),
+                TimelineTab::Trash => {
+                    self.trash = self.repo.trash().unwrap_or_default();
+                    self.missing_backups = self
+                        .backup
+                        .as_deref()
+                        .and_then(|base| self.repo.missing_backups(base).ok())
+                        .map_or(0, |missing| missing.len());
+                }
             }
         }
         self.git_selected = self
@@ -587,8 +606,8 @@ impl App {
     /// rangement des ombres des branches supprimées dans la corbeille.
     /// Une erreur ici ne doit jamais gêner l'utilisateur : elle est ignorée.
     pub fn autosave(&mut self) {
-        let _ = self.repo.autosave();
-        let _ = self.repo.sweep_shadows(unix_now());
+        // Sauvegarde, corbeille, et copie hors du dépôt : voir `Repo::protect`.
+        let _ = self.repo.protect(unix_now(), self.backup.as_deref());
         self.last_save = self
             .repo
             .current_branch()
@@ -1435,6 +1454,15 @@ impl App {
         };
         match code {
             KeyCode::Esc => self.view = View::Files,
+            // Corbeille : récupérer les sauvegardes retrouvées hors du dépôt.
+            KeyCode::Char('i')
+                if self.timeline_tab == TimelineTab::Trash && self.missing_backups > 0 =>
+            {
+                if let Some(base) = self.backup.clone() {
+                    let result = self.repo.import_backups(&base, unix_now());
+                    self.after_action(result);
+                }
+            }
             KeyCode::Down | KeyCode::Char('j') if count > 0 => {
                 *selected = (*selected + 1).min(count - 1)
             }

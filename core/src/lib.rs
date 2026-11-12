@@ -6,6 +6,7 @@
 
 mod actions;
 mod assembly;
+mod backup;
 mod bisect;
 mod branches;
 mod conflicts;
@@ -24,6 +25,7 @@ mod snapshot;
 mod status;
 
 // `pub use` rend ces types accessibles directement via `rewind_core::Repo`, etc.
+pub use backup::{default_backup_dir, BackupEntry};
 pub use bisect::{BisectCulprit, BisectSession, BisectStep};
 pub use branches::{Branch, BranchNode, Version};
 pub use conflicts::{ConflictFile, ConflictHunk, MergeState, Side};

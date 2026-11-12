@@ -24,11 +24,16 @@ const SAVES_LIMIT: usize = 200;
 pub(super) enum TabData {
     Git(Vec<GitHistoryEntry>),
     Saves(Vec<ShadowSave>),
-    Trash(Vec<TrashEntry>),
+    /// La corbeille, et le nombre de sauvegardes retrouvées hors du dépôt.
+    Trash(Vec<TrashEntry>, usize),
 }
 
 /// Lit le contenu d'un onglet ; `None` pour l'onglet des actions.
-fn load_tab(repo: &Repo, tab: TimelineTab) -> Result<Option<TabData>, GitError> {
+fn load_tab(
+    repo: &Repo,
+    tab: TimelineTab,
+    backup: Option<&Path>,
+) -> Result<Option<TabData>, GitError> {
     Ok(Some(match tab {
         TimelineTab::Actions => return Ok(None),
         TimelineTab::Git => TabData::Git(repo.git_history(GIT_HISTORY_LIMIT)?),
@@ -36,7 +41,13 @@ fn load_tab(repo: &Repo, tab: TimelineTab) -> Result<Option<TabData>, GitError> 
             Some(branch) => repo.shadow_saves(&branch, SAVES_LIMIT)?,
             None => Vec::new(),
         }),
-        TimelineTab::Trash => TabData::Trash(repo.trash()?),
+        TimelineTab::Trash => {
+            let missing = match backup {
+                Some(base) => repo.missing_backups(base)?.len(),
+                None => 0,
+            };
+            TabData::Trash(repo.trash()?, missing)
+        }
     }))
 }
 
@@ -63,9 +74,23 @@ impl Workspace {
         }
         let repo = self.repo.clone();
         let tab = self.timeline_tab;
+        let backup = self.backup.clone();
         if tab != TimelineTab::Actions {
-            self.tab_loading.start(move || load_tab(&repo, tab));
+            self.tab_loading
+                .start(move || load_tab(&repo, tab, backup.as_deref()));
         }
+    }
+
+    /// Récupère dans la corbeille les sauvegardes retrouvées hors du dépôt.
+    pub fn import_backups(&mut self) {
+        let Some(base) = self.backup.clone() else {
+            return;
+        };
+        self.run(
+            "Récupération des sauvegardes",
+            OnSuccess::Nothing,
+            move |repo| repo.import_backups(&base, unix_now()),
+        );
     }
 
     /// Montre ce que changerait le retour de la branche sur ce commit.

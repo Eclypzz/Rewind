@@ -10,7 +10,7 @@ use eframe::egui::{self, Vec2};
 use egui_kittest::{kittest::Queryable, Harness};
 use rewind_core::{create_sandbox, Repo};
 
-use crate::state::{Page, Workspace};
+use crate::state::{Page, TimelineTab, Workspace};
 use crate::{theme, views};
 
 /// Dessine une page du bac à sable et l'enregistre en PNG.
@@ -77,6 +77,15 @@ fn capturer_l_interface() {
     ws.wait_until_idle();
     let path = docs.join("gui-versions.png");
     capture(ws, Page::FileHistory, &path);
+    println!("Capture écrite : {}", path.display());
+
+    // L'historique Git, avec le commit perdu du bac à sable.
+    let mut ws = Workspace::new(Repo::discover(&dir).unwrap());
+    ws.go_to(Page::Timeline);
+    ws.set_timeline_tab(TimelineTab::Git);
+    ws.wait_until_idle();
+    let path = docs.join("gui-historique.png");
+    capture(ws, Page::Timeline, &path);
     println!("Capture écrite : {}", path.display());
 
     // L'assemblage : connexion v1 + la dernière version de couleurs, aperçu calculé.
@@ -221,4 +230,41 @@ fn le_rebase_se_confirme_a_la_souris() {
     let root = harness.state().repo.root().to_path_buf();
     let menu = std::fs::read_to_string(root.join("menu.txt")).unwrap();
     assert_eq!(menu.trim_end(), "Menu du jour : pizza");
+}
+
+/// Les onglets de la chronologie se choisissent à la souris, et leur contenu suit.
+#[test]
+fn les_onglets_de_la_chronologie_se_choisissent_a_la_souris() {
+    let parent = std::env::temp_dir().join(format!("rewind-gui-onglets-{}", std::process::id()));
+    std::fs::create_dir_all(&parent).unwrap();
+    let dir = create_sandbox(&parent).unwrap();
+    let mut ws = Workspace::new(Repo::discover(&dir).unwrap());
+    ws.go_to(Page::Timeline);
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(1240.0, 760.0))
+        .build_state(
+            |ctx: &egui::Context, ws: &mut Workspace| {
+                theme::apply(ctx);
+                views::workspace(ctx, ws);
+            },
+            ws,
+        );
+    harness.run();
+    harness.get_by_label("Historique Git").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    harness.run();
+    assert_eq!(harness.state().timeline_tab, TimelineTab::Git);
+    // Le commit perdu du bac à sable est signalé, avec de quoi y revenir.
+    assert!(harness.state().git_history.iter().any(|e| e.lost));
+    harness
+        .get_all_by_label("Revenir ici")
+        .next()
+        .expect("bouton");
+
+    harness.get_by_label("Corbeille").click();
+    harness.run();
+    harness.state_mut().wait_until_idle();
+    harness.run();
+    harness.get_by_label("La corbeille est vide.");
 }

@@ -8,8 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::background::Pending;
 use rewind_core::{
     create_sandbox, BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError,
-    JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RebasePreview, RecentRepos,
-    Repo, RepoStatus, RestorePreview, Side, Version, SANDBOX_TEST_COMMAND,
+    GitHistoryEntry, JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RebasePreview,
+    RecentRepos, Repo, RepoStatus, RestorePreview, ShadowSave, Side, TrashEntry, Version,
+    SANDBOX_TEST_COMMAND,
 };
 
 /// Délai entre deux relectures du dépôt.
@@ -54,6 +55,44 @@ pub enum Page {
     Assemble,
 }
 
+/// Les onglets de la page Chronologie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineTab {
+    /// Les actions faites avec rewind (annulables).
+    Actions,
+    /// Tous les déplacements de la branche, même hors de rewind (le reflog de Git).
+    Git,
+    /// Les sauvegardes automatiques de la branche actuelle (son ombre).
+    Saves,
+    /// Les ombres des branches supprimées.
+    Trash,
+}
+
+/// Nombre d'entrées lues dans l'historique Git.
+const GIT_HISTORY_LIMIT: usize = 100;
+/// Nombre de sauvegardes automatiques lues.
+const SAVES_LIMIT: usize = 200;
+
+/// Ce que montre un onglet de la chronologie (sauf les actions, déjà lues).
+enum TabData {
+    Git(Vec<GitHistoryEntry>),
+    Saves(Vec<ShadowSave>),
+    Trash(Vec<TrashEntry>),
+}
+
+/// Lit le contenu d'un onglet ; `None` pour l'onglet des actions.
+fn load_tab(repo: &Repo, tab: TimelineTab) -> Result<Option<TabData>, GitError> {
+    Ok(Some(match tab {
+        TimelineTab::Actions => return Ok(None),
+        TimelineTab::Git => TabData::Git(repo.git_history(GIT_HISTORY_LIMIT)?),
+        TimelineTab::Saves => TabData::Saves(match repo.current_branch() {
+            Some(branch) => repo.shadow_saves(&branch, SAVES_LIMIT)?,
+            None => Vec::new(),
+        }),
+        TimelineTab::Trash => TabData::Trash(repo.trash()?),
+    }))
+}
+
 /// Une fenêtre de confirmation ouverte par-dessus la page.
 pub enum Dialog {
     ConfirmUndo {
@@ -77,6 +116,16 @@ pub enum Dialog {
         preview: PushPreview,
     },
     AbortMerge,
+    /// Ramener la branche sur un commit de l'historique Git.
+    Reset {
+        entry: GitHistoryEntry,
+        preview: RestorePreview,
+    },
+    /// Remettre les fichiers comme dans une sauvegarde automatique.
+    RestoreSave {
+        save: ShadowSave,
+        preview: RestorePreview,
+    },
     Rebase {
         preview: RebasePreview,
     },
@@ -307,6 +356,12 @@ pub struct Workspace {
     pub assembly: AssemblyDraft,
     assembly_versions: [Pending<Result<Vec<Version>, GitError>>; 2],
     assembly_preview: Pending<Result<MergePreview, GitError>>,
+    /// L'onglet choisi dans la page Chronologie, et le contenu des autres onglets.
+    pub timeline_tab: TimelineTab,
+    pub git_history: Vec<GitHistoryEntry>,
+    pub saves: Vec<ShadowSave>,
+    pub trash: Vec<TrashEntry>,
+    tab_loading: Pending<Result<Option<TabData>, GitError>>,
 }
 
 /// Ce que rapporte une action réussie : son message, et pour la recherche du
@@ -365,6 +420,11 @@ impl Workspace {
             assembly: AssemblyDraft::default(),
             assembly_versions: Default::default(),
             assembly_preview: Pending::default(),
+            timeline_tab: TimelineTab::Actions,
+            git_history: Vec::new(),
+            saves: Vec::new(),
+            trash: Vec::new(),
+            tab_loading: Pending::default(),
         };
         // À l'ouverture, on attend la première lecture : la fenêtre s'affiche remplie.
         workspace.refresh();
@@ -414,6 +474,7 @@ impl Workspace {
             || self.good_loading.is_running()
             || self.assembly_versions.iter().any(Pending::is_running)
             || self.assembly_preview.is_running()
+            || self.tab_loading.is_running()
     }
 
     /// Range dans l'état le résultat d'une relecture, sauf s'il est dépassé.
@@ -458,6 +519,9 @@ impl Workspace {
             self.last_save = last_save;
         }
         self.last_refresh = Instant::now();
+        // Les onglets de la chronologie suivent le dépôt, mais seulement s'ils sont
+        // visibles : ils demandent des commandes `git` en plus.
+        self.load_timeline_tab();
     }
 
     /// Appelé à chaque image : récupère la relecture finie, ou en lance une
@@ -466,6 +530,13 @@ impl Workspace {
         self.poll_action();
         self.poll_file_view();
         self.poll_assembly();
+        match self.tab_loading.poll() {
+            Some(Ok(Some(TabData::Git(entries)))) => self.git_history = entries,
+            Some(Ok(Some(TabData::Saves(saves)))) => self.saves = saves,
+            Some(Ok(Some(TabData::Trash(trash)))) => self.trash = trash,
+            Some(Err(error)) => self.fail(error),
+            Some(Ok(None)) | None => {}
+        }
         match self.good_loading.poll() {
             Some(Ok(versions)) => self.good_versions = versions,
             Some(Err(error)) => self.fail(error),
@@ -761,6 +832,7 @@ impl Workspace {
     /// Change de page ; certaines lisent alors ce qu'il leur faut, en arrière-plan.
     pub fn go_to(&mut self, page: Page) {
         self.page = page;
+        self.load_timeline_tab();
         if page == Page::Bisect && self.bisect.is_none() {
             let repo = self.repo.clone();
             self.good_loading
@@ -806,6 +878,97 @@ impl Workspace {
     pub fn close_bisect(&mut self) {
         self.bisect = None;
         self.go_to(Page::Bisect);
+    }
+
+    // --- La chronologie : historique Git, sauvegardes auto, corbeille. ---
+
+    /// Change d'onglet dans la chronologie ; son contenu arrive en arrière-plan.
+    pub fn set_timeline_tab(&mut self, tab: TimelineTab) {
+        self.timeline_tab = tab;
+        // Lecture immédiate : elle remplace celle de l'onglet précédent, s'il y en avait une.
+        self.start_tab_loading();
+    }
+
+    /// Relit l'onglet visible de la chronologie, sauf s'il est déjà en lecture.
+    fn load_timeline_tab(&mut self) {
+        if !self.tab_loading.is_running() {
+            self.start_tab_loading();
+        }
+    }
+
+    fn start_tab_loading(&mut self) {
+        if self.page != Page::Timeline {
+            return;
+        }
+        let repo = self.repo.clone();
+        let tab = self.timeline_tab;
+        if tab != TimelineTab::Actions {
+            self.tab_loading.start(move || load_tab(&repo, tab));
+        }
+    }
+
+    /// Montre ce que changerait le retour de la branche sur ce commit.
+    pub fn ask_reset(&mut self, entry: GitHistoryEntry) {
+        match self.repo.preview_reset(&entry.commit) {
+            Ok(preview) => self.dialog = Some(Dialog::Reset { entry, preview }),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// Ramène la branche actuelle sur ce commit, fichiers compris (annulable).
+    pub fn reset_to_commit(&mut self, commit: &str) {
+        let commit = commit.to_string();
+        self.run("Retour sur ce commit", OnSuccess::Nothing, move |repo| {
+            repo.reset_to_commit(&commit)
+        });
+    }
+
+    /// Montre ce que changerait la restauration d'une sauvegarde automatique.
+    pub fn ask_restore_save(&mut self, save: ShadowSave) {
+        match self.repo.preview_shadow(&save) {
+            Ok(preview) => self.dialog = Some(Dialog::RestoreSave { save, preview }),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// Remet tout le dossier comme dans la sauvegarde (annulable).
+    pub fn restore_save(&mut self, save: &ShadowSave) {
+        let save = save.clone();
+        self.run(
+            "Restauration de la sauvegarde",
+            OnSuccess::Nothing,
+            move |repo| repo.restore_shadow(&save),
+        );
+    }
+
+    /// Remet un seul fichier comme dans la sauvegarde (annulable).
+    pub fn restore_file_from_save(&mut self, save: &ShadowSave, path: &str) {
+        let save = save.clone();
+        let path = path.to_string();
+        self.run("Restauration du fichier", OnSuccess::Nothing, move |repo| {
+            repo.restore_file_from_save(&save, &path)
+        });
+    }
+
+    /// Recrée une branche supprimée depuis la corbeille.
+    pub fn restore_branch_from_trash(&mut self, entry: &TrashEntry) {
+        let entry = entry.clone();
+        let select = OnSuccess::Select(entry.branch.clone());
+        self.run("Recréation de la branche", select, move |repo| {
+            repo.restore_branch_from_trash(&entry)
+        });
+    }
+
+    /// Garde une ombre de la corbeille au-delà de 7 jours.
+    pub fn keep_shadow(&mut self, entry: &TrashEntry) {
+        let entry = entry.clone();
+        self.run("Mise de côté", OnSuccess::Nothing, move |repo| {
+            repo.keep_shadow(&entry)?;
+            Ok(format!(
+                "L'ombre de {} est gardée : elle ne sera plus effacée.",
+                entry.branch
+            ))
+        });
     }
 
     // --- Le rebase. ---
@@ -1474,5 +1637,104 @@ pub(crate) mod tests {
         assert!(ws.notice.as_ref().is_some_and(|n| !n.ok), "refusé");
         assert_eq!(git(&["rev-parse", "HEAD"]).stdout, before);
         assert!(ws.merge.is_none());
+    }
+
+    /// Ouvre un onglet de la chronologie et attend son contenu.
+    fn open_tab(ws: &mut Workspace, tab: TimelineTab) {
+        ws.go_to(Page::Timeline);
+        ws.set_timeline_tab(tab);
+        ws.wait_until_idle();
+    }
+
+    #[test]
+    fn retrouver_un_commit_perdu_dans_l_historique_git() {
+        let mut ws = clean_sandbox("historique");
+        open_tab(&mut ws, TimelineTab::Git);
+        // Le bac à sable a effacé « Bannière de promotion » avec un reset --hard.
+        let lost = ws
+            .git_history
+            .iter()
+            .find(|e| e.lost)
+            .cloned()
+            .expect("commit perdu signalé");
+        ws.ask_reset(lost.clone());
+        assert!(matches!(ws.dialog, Some(Dialog::Reset { .. })));
+        ws.dialog = None;
+
+        ws.reset_to_commit(&lost.commit);
+        ws.wait_until_idle();
+        assert!(
+            ws.repo.root().join("promo.html").exists(),
+            "commit récupéré"
+        );
+        assert_eq!(ws.timeline.len(), 1, "annulable");
+    }
+
+    #[test]
+    fn reprendre_un_fichier_depuis_une_sauvegarde_auto() {
+        let mut ws = sandbox_workspace("sauvegardes");
+        // Premier `tick` : la sauvegarde dans l'ombre du travail en cours.
+        ws.tick();
+        ws.wait_until_idle();
+        open_tab(&mut ws, TimelineTab::Saves);
+        let save = ws.saves.first().cloned().expect("une sauvegarde");
+
+        // Catastrophe : le travail en cours sur index.html est écrasé.
+        let root = ws.repo.root().to_path_buf();
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["checkout", "--", "index.html"])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+
+        ws.restore_file_from_save(&save, "index.html");
+        ws.wait_until_idle();
+        let content = std::fs::read_to_string(root.join("index.html")).unwrap();
+        assert!(content.contains("Bienvenue chez nous"), "travail retrouvé");
+    }
+
+    #[test]
+    fn une_branche_supprimee_ressort_de_la_corbeille() {
+        let mut ws = conflict_workspace("corbeille");
+        let root = ws.repo.root().to_path_buf();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        // Du travail non commité sur une branche « essai », sauvegardé dans son ombre.
+        git(&["switch", "-q", "-c", "essai"]);
+        std::fs::write(root.join("idee.txt"), "une idée\n").unwrap();
+        ws.tick();
+        ws.wait_until_idle();
+        std::fs::remove_file(root.join("idee.txt")).unwrap();
+        git(&["switch", "-q", "main"]);
+
+        ws.delete_branch("essai");
+        ws.wait_until_idle();
+        ws.repo.sweep_shadows(unix_now()).unwrap();
+        open_tab(&mut ws, TimelineTab::Trash);
+        let entry = ws.trash.first().cloned().expect("ombre en corbeille");
+        assert_eq!(entry.branch, "essai");
+
+        ws.keep_shadow(&entry);
+        ws.wait_until_idle();
+        assert!(ws.trash.first().is_some_and(|e| e.kept), "gardée");
+
+        let entry = ws.trash.first().cloned().unwrap();
+        ws.restore_branch_from_trash(&entry);
+        ws.wait_until_idle();
+        assert!(ws
+            .tree
+            .iter()
+            .any(|n| n.branch.name == "essai" && n.archived.is_none()));
     }
 }

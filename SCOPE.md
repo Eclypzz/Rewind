@@ -160,8 +160,9 @@ Scénarios couverts par des tests automatisés :
   droit, chronologie, annuler, pull / push, choix du dépôt, sauvegarde auto ; Git tourne
   en arrière-plan (la fenêtre ne gèle jamais). Fonctions avancées portées ✅ : conflits,
   versions d'un fichier (barre de temps, comparaison, retour), commit fautif (à la main
-  ou automatique), assemblage, rebase. Restent propres au terminal : l'historique Git
-  (commits perdus), les ombres et la corbeille des branches.
+  ou automatique), assemblage, rebase, et la chronologie complète (historique Git et
+  commits perdus, sauvegardes auto, corbeille des branches) : l'application fait
+  désormais tout ce que fait le terminal.
 - **V3** (IA) : repoussée après l'interface graphique.
 - **Idée à placer (après la V2)** : notes liées aux fichiers et documentation vivante
   (détail ci-dessous)

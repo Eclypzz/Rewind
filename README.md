@@ -99,6 +99,13 @@ lancer ta commande de test sur chacune :
 
 ![L'assemblage de deux versions dans l'application](docs/gui-assembler.png)
 
+La page Chronologie a quatre onglets, comme dans le terminal : les actions rewind,
+l'historique Git (pour retrouver un commit « perdu »), les sauvegardes automatiques
+(reprendre tout le dossier ou un seul fichier) et la corbeille des branches supprimées
+(recréer la branche, reprendre ses fichiers, ou la garder au-delà de 7 jours) :
+
+![L'historique Git dans l'application](docs/gui-historique.png)
+
 Le rebase se lance d'un clic droit sur une branche (« Rebaser la branche actuelle
 dessus »), après un aperçu des commits rejoués. Toutes les actions restent annulables.
 Options : `rewind-gui <dossier>`, `--bac-a-sable`, `--page arbre`.

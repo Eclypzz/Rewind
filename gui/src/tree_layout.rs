@@ -8,7 +8,7 @@
 //! ```
 //!
 //! Le calcul est séparé du dessin : c'est une fonction pure (des positions en
-//! entrée de grille), facile à tester. Le dessin (`views.rs`) convertit ces
+//! entrée de grille), facile à tester. Le dessin (`views/tree.rs`) convertit ces
 //! positions en pixels et trace des courbes entre parent et enfant.
 
 use rewind_core::BranchNode;

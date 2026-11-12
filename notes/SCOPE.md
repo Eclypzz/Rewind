@@ -6,11 +6,21 @@
 
 ## Vision
 
-**Des notes qui restent vraies.**
+**Une documentation vivante, à la fois technique et fonctionnelle.**
 
 Une documentation ment dès que le code change sans elle : « les sauvegardes restent
 7 jours », alors que le code dit maintenant 10. rewind-notes attache les notes au code
-et les garde synchronisées :
+et les garde vraies. Une même note mêle :
+
+- le **fonctionnel** : ce que fait la fonctionnalité, pour qui, avec quelles règles
+  (« une branche supprimée garde ses sauvegardes 7 jours ») ;
+- le **technique** : où c'est dans le code, comment ça marche, quoi surveiller.
+
+Les deux citent les **mêmes faits** du code : la règle métier et son implémentation ne
+peuvent plus diverger. Le résultat doit être pratique pour le développeur et assez
+soigné pour être montré tel quel (à un collègue, un responsable, un client).
+
+Pour y arriver, rewind-notes garde les notes synchronisées avec le code :
 
 1. **Du code vers la note** : une valeur citée dans une note (une durée, une limite, un
    nom) suit automatiquement le code. Quand le code change, la note change.
@@ -58,7 +68,7 @@ la garantie d'annulation de rewind.
 
 | Terme | Définition |
 |-------|------------|
-| **Note** | Un fichier Markdown écrit par l'humain, rangé dans le dépôt (`.notes/`). |
+| **Note** | Un fichier Markdown écrit par l'humain, rangé dans le dépôt (`docs/notes/`). |
 | **Ancre** | Ce à quoi la note est attachée : un fichier, ou un **symbole** (une fonction, un type, une constante), retrouvé par son nom plutôt que par ses numéros de ligne. |
 | **Empreinte** | L'empreinte du code ancré au moment où la note a été relue. Si le code change, l'empreinte ne correspond plus : la note est « à relire ». |
 | **Fait** | Une valeur précise du code, citée dans une note : `{{TRASH_DAYS}}`. |
@@ -84,6 +94,37 @@ sauf si on a choisi de la garder.
 Affichée par rewind-notes : « … son ombre reste **7** jours en corbeille… ».
 Forme courte `{{TRASH_DAYS}}` acceptée si le nom est unique dans le projet.
 
+### Deux vues : la source et le rendu
+
+Comme un fichier XML qu'on lit brut ou mis en forme, chaque note a **deux onglets** :
+
+| Onglet | Ce qu'on y voit | Pour qui |
+|--------|-----------------|----------|
+| **Rendu** (par défaut) | La note mise en forme : titres, listes, tableaux, les faits remplacés par leur valeur actuelle (mise en évidence, avec un lien vers le code au survol), un bandeau « à relire » si le code a changé | Tout le monde : lecture, présentation |
+| **Source** | Le Markdown brut avec ses `{{…}}` et son en-tête (ancres), pour écrire et corriger | Celui qui rédige |
+
+Le fichier sur le disque est toujours la source : lisible et modifiable dans n'importe
+quel éditeur, et relu en revue de code comme le reste. Le rendu n'est jamais enregistré
+à sa place (il se recalcule à chaque affichage).
+
+### Fonctionnel et technique dans une même note
+
+Une note peut séparer ses deux faces par des titres conventionnels, que le rendu
+présente comme deux parties distinctes :
+
+```markdown
+## Fonctionnel
+Une branche supprimée garde ses sauvegardes {{TRASH_DAYS}} jours, puis elles
+sont effacées, sauf si on choisit de les garder.
+
+## Technique
+`sweep_shadows` déplace l'ombre vers `refs/rewind/trash/` ; le délai est
+`TRASH_DAYS` (core/src/shadow.rs).
+```
+
+Les deux parties sont facultatives : une note peut n'être que fonctionnelle ou que
+technique.
+
 ---
 
 ## Forme du produit
@@ -96,9 +137,10 @@ Forme courte `{{TRASH_DAYS}}` acceptée si le nom est unique dans le projet.
     `affiche <note>` (avec les valeurs à jour), `relue <note>` (met à jour l'empreinte) ;
   - un panneau « Notes » dans le HUD et dans l'application, derrière une *feature*
     Cargo `notes` : rewind marche exactement pareil sans.
-- **Stockage (décision proposée)** : des fichiers Markdown dans le dépôt (`.notes/`),
-  partagés par Git et relus en revue de code. Écarté : une référence Git cachée
-  (invisible, difficile à partager et à relire).
+- **Stockage (décidé le 13/11/2026)** : des fichiers Markdown dans un dossier
+  **visible** du dépôt, `docs/notes/`, partagés par Git et relus en revue de code, à
+  côté du reste de la documentation. Écartés : un dossier caché (`.notes/`), et une
+  référence Git cachée (invisible, difficile à partager et à relire).
 - **Langage analysé d'abord** : Rust, avec la crate `syn` (l'analyseur du langage Rust
   écrit en Rust, fiable). Premier terrain : **documenter rewind avec ses propres
   notes**. D'autres langages ensuite (tree-sitter), après la N4.
@@ -117,7 +159,8 @@ Forme courte `{{TRASH_DAYS}}` acceptée si le nom est unique dans le projet.
 
 | Domaine | Fonctionnalités |
 |---------|-----------------|
-| Écrire | Créer une note attachée à un fichier ou à un symbole ; la rédaction se fait dans son éditeur habituel |
+| Écrire | Créer une note attachée à un fichier ou à un symbole ; la rédaction se fait dans son éditeur habituel ou dans l'onglet Source |
+| Lire | Onglet **Rendu** (Markdown mis en forme, parties Fonctionnel et Technique) et onglet **Source** (le fichier brut) |
 | Ancrer | Retrouver le symbole par son nom, même s'il a bougé dans le fichier ; suivre les renommages de fichiers (`git log --follow`) |
 | Vérifier | Empreinte du code ancré (insensible aux espaces et aux commentaires) : note « à jour » ou « à relire » |
 | Comprendre | Pour une note à relire : ce qui a changé dans le code depuis la dernière relecture (diff) et dans quels commits |
@@ -135,7 +178,7 @@ Forme courte `{{TRASH_DAYS}}` acceptée si le nom est unique dans le projet.
 | Domaine | Fonctionnalités |
 |---------|-----------------|
 | Citer | `{{chemin#NOM}}` ou `{{NOM}}` : constantes et `static` Rust (nombres, textes, booléens), clés de fichiers TOML / JSON |
-| Afficher | La note est montrée avec les valeurs actuelles du code |
+| Afficher | Dans l'onglet Rendu, chaque fait est remplacé par sa valeur actuelle, mise en évidence, avec au survol l'endroit du code d'où elle vient ; l'onglet Source garde `{{…}}` |
 | Suivre | Quand une valeur change, l'affichage suit sans rien réécrire ; la note n'est pas marquée « à relire » pour un simple changement de valeur citée |
 | Signaler | Un fait introuvable (constante supprimée ou renommée) est signalé clairement |
 
@@ -202,12 +245,17 @@ Forme courte `{{TRASH_DAYS}}` acceptée si le nom est unique dans le projet.
 - **Taille du projet** : c'est presque un second produit. On avance étape par étape,
   et la N1 doit être utile à elle seule.
 
+## Décisions prises
+
+- **13/11/2026** : dossier visible `docs/notes/` ; deux onglets Rendu / Source (comme
+  un XML brut et mis en forme) ; une documentation vivante qui mêle fonctionnel et
+  technique.
+
 ## Questions ouvertes (à trancher au démarrage)
 
-1. Le dossier : `.notes/` (caché) ou `docs/notes/` (visible) ?
-2. L'empreinte : dans l'en-tête de la note (simple, mais modifie le fichier à chaque
-   relecture) ou dans un fichier à part (`.notes/.empreintes`) ?
-3. Le nom définitif de l'outil : `rewind-notes`, ou un nom à lui ?
+1. L'empreinte : dans l'en-tête de la note (simple, mais modifie le fichier à chaque
+   relecture) ou dans un fichier à part (`docs/notes/.empreintes`) ?
+2. Le nom définitif de l'outil : `rewind-notes` en attendant (décision reportée).
 
 ## Feuille de route
 

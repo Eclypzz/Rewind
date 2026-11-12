@@ -1,5 +1,7 @@
 # rewind
 
+[![CI](https://github.com/Eclypzz/rewind/actions/workflows/ci.yml/badge.svg)](https://github.com/Eclypzz/rewind/actions/workflows/ci.yml)
+
 > *Because git sucks.* Ou plutôt : parce que Git ne devrait pas faire peur.
 
 **rewind** est un HUD Git dans le terminal, écrit en Rust. Il simplifie les commandes

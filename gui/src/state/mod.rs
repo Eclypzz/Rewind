@@ -43,7 +43,8 @@ pub fn relative_time(timestamp: u64) -> String {
 }
 
 /// Les pages de l'application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Hash : une page peut servir de clé à une animation (voir iews/motion.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Files,
     Tree,

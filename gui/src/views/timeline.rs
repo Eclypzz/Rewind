@@ -16,6 +16,10 @@ pub(super) fn timeline_page(ui: &mut egui::Ui, ws: &mut Workspace) {
         ws.set_timeline_tab(tab);
     }
     ui.add_space(6.0);
+    // Changer d'onglet : son contenu apparaît en fondu.
+    let t = motion::appear(ui.ctx(), "onglet", ws.timeline_tab);
+    ui.set_opacity(t);
+    ui.add_space((1.0 - t) * 10.0);
     match ws.timeline_tab {
         TimelineTab::Actions => actions_tab(ui, ws),
         TimelineTab::Git => git_history_tab(ui, ws),

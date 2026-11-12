@@ -139,11 +139,15 @@ fn les_conflits_se_resolvent_a_la_souris() {
     harness.get_by_label("Menu du jour : salade");
 
     harness.get_by_label("Garder leur version").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     harness.run();
     harness.get_by_label("✔ Terminer la fusion").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     assert!(harness.state().merge.is_none(), "fusion terminée");
 }
@@ -165,20 +169,26 @@ fn les_versions_d_un_fichier_se_parcourent_a_la_souris() {
         );
     harness.run();
     harness.get_by_label("menu.txt").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     harness.run();
     harness.get_by_label("Pizza");
 
     harness.get_by_label("Précédente").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     harness.run();
     harness.get_by_label("Menu");
     harness.get_by_label("⟲ Revenir à cette version").click();
     harness.run();
     harness.get_by_label("Revenir à cette version").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     let root = harness.state().repo.root().to_path_buf();
     let content = std::fs::read_to_string(root.join("menu.txt")).unwrap();
@@ -202,7 +212,9 @@ fn le_commit_fautif_se_trouve_a_la_souris() {
         );
     harness.run();
     harness.get_by_label("Lancer le mode automatique").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     harness.run();
     harness.get_by_label("Coupable trouvé");
@@ -225,7 +237,9 @@ fn le_rebase_se_confirme_a_la_souris() {
         );
     harness.run();
     harness.get_by_label("Rebaser").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     let root = harness.state().repo.root().to_path_buf();
     let menu = std::fs::read_to_string(root.join("menu.txt")).unwrap();
@@ -251,7 +265,9 @@ fn les_onglets_de_la_chronologie_se_choisissent_a_la_souris() {
         );
     harness.run();
     harness.get_by_label("Historique Git").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     harness.run();
     assert_eq!(harness.state().timeline_tab, TimelineTab::Git);
@@ -263,7 +279,9 @@ fn les_onglets_de_la_chronologie_se_choisissent_a_la_souris() {
         .expect("bouton");
 
     harness.get_by_label("Corbeille").click();
-    harness.run();
+    // Le clic lance un travail en arrière-plan (et, pour une action, l'indicateur
+    // d'activité, qui tourne sans arrêt) : une image, puis on attend qu'il finisse.
+    harness.step();
     harness.state_mut().wait_until_idle();
     harness.run();
     harness.get_by_label("La corbeille est vide.");

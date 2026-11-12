@@ -3,7 +3,7 @@
 use super::*;
 
 /// Les onglets de la page Chronologie.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimelineTab {
     /// Les actions faites avec rewind (annulables).
     Actions,

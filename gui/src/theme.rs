@@ -39,5 +39,8 @@ pub fn apply(ctx: &egui::Context) {
     ctx.style_mut(|style| {
         style.spacing.item_spacing = egui::vec2(10.0, 8.0);
         style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        // Les transitions intégrées d'egui (survol des boutons, menus) un peu plus
+        // lentes que par défaut (1/12 s) : plus douces à l'œil.
+        style.animation_time = 0.15;
     });
 }

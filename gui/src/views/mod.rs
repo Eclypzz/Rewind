@@ -28,6 +28,7 @@ mod conflicts;
 mod dialogs;
 mod file_history;
 mod files;
+mod motion;
 mod timeline;
 mod tree;
 
@@ -53,18 +54,30 @@ pub fn workspace(ctx: &egui::Context, ws: &mut Workspace) -> bool {
 
     egui::TopBottomPanel::bottom("message")
         .frame(egui::Frame::default().fill(PANEL).inner_margin(8.0))
-        .show(ctx, |ui| match &ws.notice {
-            Some(notice) => {
-                let (symbol, color) = if notice.ok {
-                    ("✔", GREEN)
-                } else {
-                    ("⚠", RED)
-                };
-                ui.label(RichText::new(format!("{symbol} {}", notice.text)).color(color));
-            }
-            None => {
-                ui.label(RichText::new("Chaque action est annulable.").color(DIM));
-            }
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                // Pendant une action, un petit indicateur tourne : rewind travaille.
+                if ws.is_acting() {
+                    ui.add(egui::Spinner::new().size(14.0).color(BLUE));
+                }
+                match &ws.notice {
+                    Some(notice) => {
+                        // Chaque nouveau message glisse depuis la gauche en apparaissant.
+                        let t = motion::appear(ui.ctx(), "message", &notice.text);
+                        ui.set_opacity(t);
+                        ui.add_space((1.0 - t) * 18.0);
+                        let (symbol, color) = if notice.ok {
+                            ("✔", GREEN)
+                        } else {
+                            ("⚠", RED)
+                        };
+                        ui.label(RichText::new(format!("{symbol} {}", notice.text)).color(color));
+                    }
+                    None => {
+                        ui.label(RichText::new("Chaque action est annulable.").color(DIM));
+                    }
+                }
+            });
         });
 
     egui::SidePanel::left("navigation")
@@ -75,18 +88,29 @@ pub fn workspace(ctx: &egui::Context, ws: &mut Workspace) -> bool {
 
     egui::CentralPanel::default()
         .frame(egui::Frame::default().fill(BACKGROUND).inner_margin(16.0))
-        .show(ctx, |ui| match ws.page {
-            Page::Files => files_page(ui, ws),
-            Page::Tree => tree_page(ui, ws),
-            Page::Timeline => timeline_page(ui, ws),
-            Page::Conflicts => conflicts_page(ui, ws),
-            Page::FileHistory => file_history_page(ui, ws),
-            Page::Bisect => bisect_page(ui, ws),
-            Page::Assemble => assemble_page(ui, ws),
+        .show(ctx, |ui| {
+            // Changer de page : la nouvelle apparaît en fondu, en remontant un peu.
+            let t = motion::appear(ctx, "page", ws.page);
+            ui.set_opacity(t);
+            ui.add_space((1.0 - t) * 14.0);
+            show_page(ui, ws);
         });
 
     dialogs(ctx, ws);
     change_repo
+}
+
+/// Dessine la page choisie.
+fn show_page(ui: &mut egui::Ui, ws: &mut Workspace) {
+    match ws.page {
+        Page::Files => files_page(ui, ws),
+        Page::Tree => tree_page(ui, ws),
+        Page::Timeline => timeline_page(ui, ws),
+        Page::Conflicts => conflicts_page(ui, ws),
+        Page::FileHistory => file_history_page(ui, ws),
+        Page::Bisect => bisect_page(ui, ws),
+        Page::Assemble => assemble_page(ui, ws),
+    }
 }
 
 /// L'en-tête : dépôt, branche, distant, et les actions globales.
@@ -184,6 +208,8 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace) -> bool {
 
 fn navigation(ui: &mut egui::Ui, ws: &mut Workspace) {
     ui.add_space(6.0);
+    // La place de la page choisie, pour y faire glisser l'indicateur ensuite.
+    let mut selected_rect = None;
     for (page, label) in [
         (Page::Files, "📄  Fichiers"),
         (Page::Tree, "🌳  Arbre du projet"),
@@ -205,9 +231,23 @@ fn navigation(ui: &mut egui::Ui, ws: &mut Workspace) {
                 Color32::TRANSPARENT
             })
             .min_size(Vec2::new(ui.available_width(), 34.0));
-        if ui.add(button).clicked() {
+        let response = ui.add(button);
+        if selected {
+            selected_rect = Some(response.rect);
+        }
+        if response.clicked() {
             ws.go_to(page);
         }
+    }
+
+    // L'indicateur : une petite barre bleue qui glisse jusqu'à la page choisie.
+    if let Some(rect) = selected_rect {
+        let y = motion::follow(ui.ctx(), "indicateur-de-page", rect.center().y);
+        let bar = egui::Rect::from_center_size(
+            Pos2::new(rect.left() - 6.0, y),
+            Vec2::new(4.0, rect.height() * 0.6),
+        );
+        ui.painter().rect_filled(bar, CornerRadius::same(2), BLUE);
     }
 }
 

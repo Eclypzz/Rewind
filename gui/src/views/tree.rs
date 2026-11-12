@@ -77,6 +77,14 @@ fn tree_canvas(ui: &mut egui::Ui, ws: &mut Workspace) {
         let ghost = node.archived.is_some();
         let selected = ws.selected_branch.as_deref() == Some(branch.name.as_str());
 
+        // On demande d'abord la réaction à la souris, pour dessiner la bulle selon
+        // qu'elle est survolée : elle grossit un peu et s'éclaircit, en douceur.
+        let id = ui.id().with(("bulle", &branch.name));
+        let response = ui.interact(rect, id, Sense::click());
+        let hover = motion::toggle(ui.ctx(), id.with("survol"), response.hovered());
+        let chosen = motion::toggle(ui.ctx(), id.with("choisie"), selected);
+        let rect = rect.expand(3.0 * hover);
+
         let (fill, border, text_color) = if ghost {
             (BACKGROUND, SURFACE_HOVER, DIM)
         } else if branch.is_current {
@@ -88,14 +96,14 @@ fn tree_canvas(ui: &mut egui::Ui, ws: &mut Workspace) {
         };
         // La racine est un rectangle (le « projet »), les autres des bulles arrondies.
         let radius = if node.depth == 0 { 6 } else { 18 };
+        // `lerp_to_gamma` : un mélange de deux couleurs, de 0 (la première) à 1 (la seconde).
+        let fill = fill.lerp_to_gamma(SURFACE_HOVER, 0.5 * hover);
         painter.rect_filled(rect, CornerRadius::same(radius), fill);
+        // La sélection : la bordure s'épaissit et passe au jaune progressivement.
         painter.rect_stroke(
             rect,
             CornerRadius::same(radius),
-            Stroke::new(
-                if selected { 3.0_f32 } else { 1.5 },
-                if selected { YELLOW } else { border },
-            ),
+            Stroke::new(1.5 + 1.5 * chosen, border.lerp_to_gamma(YELLOW, chosen)),
             egui::StrokeKind::Inside,
         );
         let label = if ghost {
@@ -130,7 +138,6 @@ fn tree_canvas(ui: &mut egui::Ui, ws: &mut Workspace) {
             );
         }
 
-        let response = ui.interact(rect, ui.id().with(("bulle", &branch.name)), Sense::click());
         if response.clicked() {
             action = Some((branch.name.clone(), "choisir"));
         }

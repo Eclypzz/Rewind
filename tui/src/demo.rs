@@ -1,6 +1,7 @@
 //! Démo animée du README (`docs/demo.svg`), générée par le code.
 //!
-//! Un scénario pilote rewind sur un vrai dépôt temporaire ; chaque écran est
+//! Un scénario pilote rewind sur un bac à sable (un vrai dépôt temporaire) ; chaque
+//! étape vérifie que l'écran montre bien ce que dit sa légende, et l'écran est
 //! dessiné dans un terminal virtuel, puis toutes les images sont assemblées en un
 //! SVG animé (comme un GIF, mais net à toutes les tailles et très léger).
 //!
@@ -193,30 +194,18 @@ fn escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::path::Path;
 
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
     use ratatui::Terminal;
-    use rewind_core::Repo;
+    use rewind_core::{create_sandbox, Repo, SANDBOX_TEST_COMMAND};
 
     use super::*;
-    use crate::app::App;
+    use crate::app::{App, MenuItem, Mode, Panel, TimelineTab};
 
     const WIDTH: u16 = 104;
     const HEIGHT: u16 = 26;
-
-    fn git(dir: &Path, args: &[&str]) {
-        let ok = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git {args:?}");
-    }
 
     fn write(dir: &Path, file: &str, content: &str) {
         std::fs::write(dir.join(file), content).unwrap();
@@ -242,121 +231,236 @@ mod tests {
         }
     }
 
-    /// Un petit site web, avec du travail en cours.
-    fn demo_project() -> (PathBuf, PathBuf) {
+    /// L'écran actuel en texte, pour vérifier ce qu'il affiche avant de le capturer.
+    fn screen(app: &App) -> String {
+        let frame = capture(app, "", 0.0);
+        let area = frame.buffer.area;
+        let mut text = String::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                text.push_str(frame.buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Capture l'écran, après avoir vérifié qu'il montre bien `expected` :
+    /// la démo ne peut pas montrer autre chose que ce qu'elle annonce.
+    fn step(frames: &mut Vec<DemoFrame>, app: &App, expected: &str, caption: &str, seconds: f32) {
+        let text = screen(app);
+        assert!(
+            text.contains(expected),
+            "étape « {caption} » : « {expected} » absent de l'écran\n{text}"
+        );
+        frames.push(capture(app, caption, seconds));
+    }
+
+    /// Dans le menu d'une branche ouvert, choisit une entrée par son nom.
+    fn choose(app: &mut App, item: MenuItem) {
+        let Mode::BranchMenu { items, .. } = &app.mode else {
+            panic!("aucun menu de branche ouvert");
+        };
+        let index = items.iter().position(|i| *i == item).unwrap();
+        for _ in 0..index {
+            press(app, KeyCode::Down);
+        }
+        press(app, KeyCode::Enter);
+    }
+
+    /// Génère `docs/demo.svg` sur le bac à sable. Ignoré par défaut : ce n'est pas
+    /// un test, c'est un outil.
+    #[test]
+    #[ignore]
+    fn generer_la_demo() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let parent = std::env::temp_dir().join(format!("rewind-demo-{nanos}"));
-        let dir = parent.join("mon-site");
-        std::fs::create_dir_all(&dir).unwrap();
-        git(&dir, &["init", "-q", "-b", "main"]);
-        git(&dir, &["config", "user.name", "Démo"]);
-        git(&dir, &["config", "user.email", "demo@example.com"]);
-        git(&dir, &["config", "commit.gpgsign", "false"]);
-        write(&dir, "index.html", "<h1>Bienvenue</h1>");
-        write(&dir, "style.css", "h1 { color: black; }");
-        git(&dir, &["add", "."]);
-        git(&dir, &["commit", "-q", "-m", "Page d'accueil"]);
-        write(&dir, "style.css", "h1 { color: teal; }");
-        write(&dir, "contact.html", "<form></form>");
-        (parent, dir)
-    }
-
-    /// Génère `docs/demo.svg`. Ignoré par défaut : ce n'est pas un test, c'est un outil.
-    #[test]
-    #[ignore]
-    fn generer_la_demo() {
-        let (parent, dir) = demo_project();
+        std::fs::create_dir_all(&parent).unwrap();
+        let dir = create_sandbox(&parent).unwrap();
         let mut app = App::new(Repo::discover(&dir).unwrap());
         let mut frames = Vec::new();
 
-        frames.push(capture(
+        // 1. Le HUD et un commit.
+        step(
+            &mut frames,
             &app,
+            "Modifiés (1)",
             "rewind : l'état de ton projet Git en un coup d'œil",
             3.5,
-        ));
-
+        );
         press(&mut app, KeyCode::Char(' '));
-        frames.push(capture(
+        step(
+            &mut frames,
             &app,
+            "Prêts à commit (1)",
             "Espace : prépare un fichier pour le commit. Chaque action est annulable.",
             3.0,
-        ));
-
+        );
         press(&mut app, KeyCode::Char('c'));
-        type_text(&mut app, "Nouvelle couleur des titres");
-        frames.push(capture(&app, "c : écris le message du commit", 3.0));
-        press(&mut app, KeyCode::Enter);
-        frames.push(capture(&app, "Commit fait. La touche u l'annulerait.", 2.5));
-
-        // L'accident, tapé dans un autre terminal.
-        git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
-        app.refresh();
-        frames.push(capture(
+        type_text(&mut app, "Message d'accueil chaleureux");
+        step(
+            &mut frames,
             &app,
-            "Oups : un « git reset --hard » tapé ailleurs vient d'effacer le commit…",
-            3.5,
-        ));
+            "Message d'accueil chaleureux",
+            "c : écris le message du commit",
+            2.5,
+        );
+        press(&mut app, KeyCode::Enter);
+        step(
+            &mut frames,
+            &app,
+            "Message d'accueil chaleureux",
+            "Commit fait. La touche u l'annulerait.",
+            2.5,
+        );
 
+        // 2. Un commit effacé hors de rewind, retrouvé dans l'historique Git.
         press(&mut app, KeyCode::Char('t'));
         press(&mut app, KeyCode::Tab);
-        frames.push(capture(
+        step(
+            &mut frames,
             &app,
-            "… mais rewind le retrouve dans l'historique Git",
-            3.5,
-        ));
-
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
-        frames.push(capture(
-            &app,
-            "Un aperçu de ce qui va changer, avant de confirmer",
+            "⚠ perdu",
+            "Un commit effacé par un « reset --hard » ? rewind le retrouve.",
             4.0,
-        ));
+        );
+        app.timeline_tab = TimelineTab::Actions;
+        press(&mut app, KeyCode::Esc);
 
-        press(&mut app, KeyCode::Char('o'));
-        press(&mut app, KeyCode::Tab);
-        frames.push(capture(
-            &app,
-            "Commit récupéré. Et ce retour en arrière est lui-même annulable.",
-            3.5,
-        ));
-
-        // La carte du projet : des fonctionnalités et leurs versions.
-        app.repo.create_branch("connexion", "main").unwrap();
-        app.repo
-            .create_branch("connexion-google", "connexion")
-            .unwrap();
-        app.repo.create_branch("panier", "main").unwrap();
-        app.repo.switch_branch("connexion").unwrap();
-        for (file, message) in [
-            ("login.html", "Formulaire de connexion"),
-            ("login.js", "Vérification du mot de passe"),
-        ] {
-            write(&dir, file, message);
-            git(&dir, &["add", file]);
-            git(&dir, &["commit", "-q", "-m", message]);
-        }
-        // Ces changements sont faits sans passer par les touches : on rafraîchit l'écran.
-        app.flash = None;
-        app.refresh();
+        // 3. La carte du projet, puis une fusion en conflit, résolue sans peur.
         press(&mut app, KeyCode::Char('b'));
-        frames.push(capture(
+        step(
+            &mut frames,
             &app,
+            "connexion-google",
             "b : la carte du projet, ses fonctionnalités et leurs versions",
             4.0,
-        ));
-
+        );
+        app.tree_selected = app
+            .tree
+            .iter()
+            .position(|n| n.branch.name == "couleurs")
+            .unwrap();
         press(&mut app, KeyCode::Enter);
-        frames.push(capture(
+        choose(&mut app, MenuItem::Merge);
+        step(
+            &mut frames,
             &app,
-            "Entrée ou clic droit : toutes les actions d'une branche",
+            "conflit",
+            "Fusionner ? L'aperçu annonce les conflits, sans rien toucher.",
+            4.0,
+        );
+        press(&mut app, KeyCode::Char('o'));
+        step(
+            &mut frames,
+            &app,
+            "Leur version (couleurs)",
+            "Les deux versions côte à côte : m garde la mienne, l la leur",
+            4.5,
+        );
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Char('t'));
+        step(
+            &mut frames,
+            &app,
+            "Fusionner couleurs dans main",
+            "Fusion terminée. Un seul u l'annulerait tout entière.",
+            3.0,
+        );
+
+        // 4. Le commit qui a cassé le panier, trouvé tout seul.
+        press(&mut app, KeyCode::Char('b'));
+        app.tree_selected = app.tree.iter().position(|n| n.branch.is_current).unwrap();
+        press(&mut app, KeyCode::Enter);
+        choose(&mut app, MenuItem::Bisect);
+        let Mode::PickGood { versions, .. } = &app.mode else {
+            panic!("choix de la bonne version attendu");
+        };
+        let good = versions
+            .iter()
+            .position(|v| v.subject == "Calcul du panier")
+            .unwrap();
+        for _ in 0..good {
+            press(&mut app, KeyCode::Down);
+        }
+        step(
+            &mut frames,
+            &app,
+            "Quelle est la dernière version qui marchait ?",
+            "Le panier calcule faux ? Choisis la dernière version qui marchait…",
             3.5,
-        ));
+        );
+        press(&mut app, KeyCode::Enter);
+        step(
+            &mut frames,
+            &app,
+            "est-ce que ça marche ?",
+            "… rewind coupe les suspects en deux à chaque essai",
+            3.5,
+        );
+        press(&mut app, KeyCode::Char('a'));
+        for _ in 0.."cargo test".len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        type_text(&mut app, SANDBOX_TEST_COMMAND);
+        step(
+            &mut frames,
+            &app,
+            "total = prix",
+            "a : ou il lance tes tests sur chaque version, tout seul",
+            3.0,
+        );
+        press(&mut app, KeyCode::Enter);
+        app.run_pending();
+        step(
+            &mut frames,
+            &app,
+            "Optimisation du calcul du panier",
+            "Coupable trouvé, et tu es revenu à ton point de départ.",
+            4.0,
+        );
+        press(&mut app, KeyCode::Enter);
+
+        // 5. La barre de temps d'un fichier.
+        write(
+            &dir,
+            "panier.js",
+            "// Calcul du panier (à corriger)\ntotal = prix + quantite\n",
+        );
+        app.flash = None;
+        app.refresh();
+        app.focus = Panel::Unstaged;
+        app.selected = [0; 3];
+        press(&mut app, KeyCode::Char('v'));
+        step(
+            &mut frames,
+            &app,
+            "Historique de panier.js",
+            "v : toutes les versions d'un fichier, sur une barre de temps",
+            3.5,
+        );
+        press(&mut app, KeyCode::Left);
+        step(
+            &mut frames,
+            &app,
+            "Calcul du panier",
+            "← → pour voyager ; Entrée remet le fichier à cette version",
+            3.5,
+        );
+        press(&mut app, KeyCode::Esc);
+
+        // 6. La chronologie : tout ce qui a été fait, annulable.
+        press(&mut app, KeyCode::Char('t'));
+        step(
+            &mut frames,
+            &app,
+            "Fusionner couleurs dans main",
+            "t : la chronologie. Reviens juste avant n'importe quelle action.",
+            4.0,
+        );
 
         let svg = render_svg(&frames);
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/demo.svg");

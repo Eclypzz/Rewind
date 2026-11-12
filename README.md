@@ -10,8 +10,11 @@ projet** : ses fonctionnalités (branches), leurs versions et leur histoire.
 
 ![Démo de rewind](docs/demo.svg)
 
-*Cette démo est générée par le code : un scénario pilote rewind sur un vrai dépôt,
-et chaque écran est capturé (voir [Régénérer la démo](#régénérer-la-démo)).*
+*Cette démo est générée par le code : un scénario pilote rewind sur le bac à sable (un
+vrai dépôt), vérifie que chaque écran montre bien ce qu'annonce sa légende, puis le
+capture. Au programme : un commit, un commit perdu retrouvé, la carte du projet, une
+fusion en conflit résolue, le commit fautif trouvé tout seul et la barre de temps d'un
+fichier (voir [Régénérer la démo](#régénérer-la-démo)).*
 
 ---
 

@@ -177,7 +177,21 @@ Scénarios couverts par des tests automatisés :
   versions d'un fichier (barre de temps, comparaison, retour), commit fautif (à la main
   ou automatique), assemblage, rebase, et la chronologie complète (historique Git et
   commits perdus, sauvegardes auto, corbeille des branches) : l'application fait
-  désormais tout ce que fait le terminal.
+  désormais tout ce que fait le terminal. Animations fluides (fondus, indicateur qui
+  glisse, bulles au survol).
+
+  **Mémoire (mesurée le 12/11/2026, version optimisée, Windows, carte AMD) :**
+
+  | Variante | Mémoire (working set) |
+  |----------|----------------------|
+  | Fenêtre egui vide (plancher) | 142 Mo |
+  | rewind-gui, rendu OpenGL (glow, choisi) | 145 Mo |
+  | rewind-gui, rendu wgpu + Vulkan | 223 Mo |
+  | rewind-gui, rendu wgpu + DirectX 12 | 300 Mo |
+  | Sans accélération matérielle | ne démarre pas (pas d'OpenGL logiciel) |
+
+  rewind lui-même ne coûte que 3 à 4 Mo : le reste est le pilote OpenGL et le cadre
+  d'egui, incompressibles sans changer de bibliothèque d'interface. On garde glow.
 - **V3** (IA) : repoussée après l'interface graphique.
 - **Plugin rewind-notes** (décidé le 12/11/2026) : les notes liées aux fichiers et la
   documentation vivante forment un plugin à part entière, pas une version de rewind

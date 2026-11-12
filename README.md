@@ -36,7 +36,7 @@ rewind part d'une règle simple :
 | **Fusionner avec aperçu** | Avant de fusionner une branche : commits apportés, fichiers modifiés et conflits, calculés sans rien toucher. Les faux conflits d'espaces sont réglés seuls. Annulable |
 | **Résoudre les conflits** | Pour chaque conflit, ta version et la leur côte à côte ; par fichier : garder la tienne, la leur, ou ta propre correction. Abandonner remet tout comme avant ; une fusion terminée s'annule d'un coup. Le pull fusionne aussi quand les deux côtés ont avancé |
 | **Trouver le commit fautif** | « Ça marche ? oui / non » : rewind cherche par dichotomie le commit qui a cassé quelque chose (100 commits ≈ 7 essais), ou le trouve seul en lançant une commande de test comme `cargo test` |
-| **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée reste 7 jours en corbeille |
+| **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé, pendant que rewind est ouvert ou en tâche de fond avec `rewind watch`. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée reste 7 jours en corbeille |
 | **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune ; « fusionnée dans main » ; une branche supprimée reste sur la carte, recréable |
 | **Versions d'un fichier** | La barre de temps d'un seul fichier (même renommé), ce que chaque version a changé, et le retour à n'importe quelle version sans toucher aux autres |
 | **Assembler des versions** | « La fonctionnalité 1 en version 2 avec la fonctionnalité 2 en version 3 » : combinées sur une branche d'essai, après un aperçu, sans toucher aux branches d'origine |
@@ -62,6 +62,22 @@ rewind
 
 Lancé hors d'un dépôt, rewind propose les **dépôts ouverts récemment**, ou d'en taper
 le chemin. Dans rewind, `o` ramène à cet écran pour changer de projet.
+
+### La protection continue : `rewind watch`
+
+Le HUD ne sauvegarde ton travail non commité que pendant qu'il est ouvert.
+`rewind watch` le fait en tâche de fond, sans interface, jusqu'à `Ctrl+C` :
+
+```bash
+rewind watch                 # le dépôt du dossier courant
+rewind watch ~/projets/a ~/projets/b
+rewind watch --recents       # tous les dépôts ouverts récemment
+```
+
+Toutes les 30 secondes, chaque dépôt dont le travail a changé est sauvegardé dans
+l'ombre de sa branche ; les sauvegardes se retrouvent ensuite dans la chronologie
+(onglet « Sauvegardes auto »). Pour qu'il démarre avec Windows, place un raccourci
+vers `rewind watch --recents` dans le dossier `shell:startup` (Win + R, puis ce nom).
 
 ### L'application graphique
 

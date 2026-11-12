@@ -4,6 +4,7 @@
 //! rewind                 le dépôt du dossier courant (sinon, l'écran de choix)
 //! rewind <dossier>       le dépôt de ce dossier
 //! rewind --bac-a-sable   un faux projet pour tout essayer sans risque
+//! rewind watch [...]     la protection continue, sans le HUD (voir `watch.rs`)
 //! rewind --aide          l'aide
 //! ```
 
@@ -12,6 +13,7 @@ mod app;
 mod demo;
 mod picker;
 mod ui;
+mod watch;
 
 use std::env;
 use std::io::stdout;
@@ -35,6 +37,10 @@ Utilisation :
   rewind                 ouvre le dépôt du dossier courant (sinon, propose les récents)
   rewind <dossier>       ouvre le dépôt de ce dossier
   rewind --bac-a-sable   crée un faux projet pour tout essayer sans risque
+  rewind watch           protège le dépôt du dossier courant sans ouvrir le HUD :
+                         sauvegarde du travail non commité toutes les 30 s
+  rewind watch <dossiers…>   protège ces dépôts
+  rewind watch --recents     protège tous les dépôts récents
   rewind --aide          affiche cette aide
 
 Dans rewind : o pour ouvrir un autre dépôt, q pour quitter.";
@@ -52,6 +58,7 @@ fn main() -> ExitCode {
             println!("{AIDE}");
             return ExitCode::SUCCESS;
         }
+        Some("watch") => return start_watch(env::args().skip(2).collect()),
         Some("--bac-a-sable") => match picker::open_sandbox() {
             Ok((repo, message)) => Start::Repo(repo, message),
             Err(error) => {
@@ -94,6 +101,34 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `rewind watch [dossiers…]` ou `rewind watch --recents` : trouve les dépôts à
+/// protéger, puis surveille jusqu'à `Ctrl+C`. Pas de HUD : de simples lignes de texte.
+fn start_watch(arguments: Vec<String>) -> ExitCode {
+    let folders: Vec<PathBuf> = if arguments.iter().any(|a| a == "--recents") {
+        RecentRepos::default_dir()
+            .map(|dir| RecentRepos::load(&dir).list())
+            .unwrap_or_default()
+    } else if arguments.is_empty() {
+        vec![env::current_dir().unwrap_or_default()]
+    } else {
+        arguments.iter().map(PathBuf::from).collect()
+    };
+
+    let mut repos = Vec::new();
+    for folder in &folders {
+        match Repo::discover(folder) {
+            Ok(repo) => repos.push(repo),
+            // Un dossier qui n'est pas un dépôt est signalé, les autres sont protégés.
+            Err(error) => eprintln!("rewind watch : {} ignoré ({error})", folder.display()),
+        }
+    }
+    if repos.is_empty() {
+        eprintln!("rewind watch : aucun dépôt à protéger. Essaie `rewind watch <dossier>`.");
+        return ExitCode::FAILURE;
+    }
+    watch::Watcher::new(repos).run(app::unix_now)
 }
 
 /// Enchaîne les dépôts : choix (si besoin), travail, et retour au choix avec `o`.

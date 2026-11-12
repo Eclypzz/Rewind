@@ -177,7 +177,7 @@ impl Repo {
         )
     }
 
-    /// Range dans la corbeille les ombres des branches supprimées, et vide la
+    /// Range dans la corbeille les ombres des branches supprimées ou fusionnées, et vide la
     /// corbeille de ce qui y est depuis plus de 7 jours (sauf les ombres gardées).
     /// `now` : l'heure actuelle en secondes Unix (paramètre, pour pouvoir le tester).
     pub fn sweep_shadows(&self, now: u64) -> Result<(), GitError> {
@@ -190,8 +190,19 @@ impl Repo {
             .filter_map(|(name, _)| name.strip_prefix("refs/heads/").map(str::to_string))
             .collect();
 
+        // Les branches fusionnées dans leur parent : leur travail y est, leur ombre
+        // peut partir à la corbeille (7 jours pour changer d'avis). Sauf la branche
+        // actuelle : on est peut-être en train de la continuer, et sa prochaine
+        // sauvegarde repartirait aussitôt à la corbeille.
+        let merged: Vec<String> = self
+            .branches()?
+            .into_iter()
+            .filter(|b| b.merged_into.is_some() && !b.is_current)
+            .map(|b| b.name)
+            .collect();
+
         for branch in self.shadows()? {
-            if !branches.contains(&branch) {
+            if !branches.contains(&branch) || merged.contains(&branch) {
                 let from = format!("{SHADOW_PREFIX}{branch}");
                 self.move_ref(&from, &format!("{TRASH_PREFIX}{branch}/{now}"))?;
             }

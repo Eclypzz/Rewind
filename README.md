@@ -41,7 +41,7 @@ rewind part d'une règle simple :
 | **Fusionner avec aperçu** | Avant de fusionner une branche : commits apportés, fichiers modifiés et conflits, calculés sans rien toucher. Les faux conflits d'espaces sont réglés seuls. Annulable |
 | **Résoudre les conflits** | Pour chaque conflit, ta version et la leur côte à côte ; par fichier : garder la tienne, la leur, ou ta propre correction. Abandonner remet tout comme avant ; une fusion terminée s'annule d'un coup. Le pull fusionne aussi quand les deux côtés ont avancé |
 | **Trouver le commit fautif** | « Ça marche ? oui / non » : rewind cherche par dichotomie le commit qui a cassé quelque chose (100 commits ≈ 7 essais), ou le trouve seul en lançant une commande de test comme `cargo test` |
-| **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé, pendant que rewind est ouvert ou en tâche de fond avec `rewind watch`. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée reste 7 jours en corbeille |
+| **Mémoire locale** | Chaque branche a son « ombre » : toutes les 30 s, le travail jamais commité est sauvegardé s'il a changé, pendant que rewind est ouvert ou en tâche de fond avec `rewind watch`. Restaurer tout le dossier ou un seul fichier ; l'ombre d'une branche supprimée ou fusionnée reste 7 jours en corbeille |
 | **Carte du projet** | Les branches en arbre (fonctionnalités et sous-fonctionnalités) et les versions numérotées de chacune ; « fusionnée dans main » ; une branche supprimée reste sur la carte, recréable |
 | **Versions d'un fichier** | La barre de temps d'un seul fichier (même renommé), ce que chaque version a changé, et le retour à n'importe quelle version sans toucher aux autres |
 | **Assembler des versions** | « La fonctionnalité 1 en version 2 avec la fonctionnalité 2 en version 3 » : combinées sur une branche d'essai, après un aperçu, sans toucher aux branches d'origine |
@@ -312,8 +312,8 @@ Le scénario est dans [`tui/src/demo.rs`](tui/src/demo.rs) ; il écrit `docs/dem
 ## Feuille de route
 
 - **V1** ✅ HUD, actions annulables, chronologie, récupération, arbre des branches, pull et push
-- **V1.5** ✅ Mémoire locale : sauvegardes automatiques du travail jamais commité
-  (à venir : protection quand rewind est fermé, stockage hors du dépôt)
+- **V1.5** ✅ Mémoire locale : sauvegardes automatiques du travail jamais commité,
+  même rewind fermé (`rewind watch`) et même si le dossier disparaît (copie hors du dépôt)
 - **V2** ✅ Voyager dans le temps : recherche du commit qui a cassé quelque chose, merge
   avec aperçu, résolution des conflits, versions d'un fichier, cycle de vie des branches,
   assemblage de versions, rebase annulable

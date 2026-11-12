@@ -130,8 +130,14 @@ ombre de 1    ○──○──○──○──○──○     ← sauvegard
   `origin` (sinon le chemin du dossier). Dans un dépôt recloné, les sauvegardes absentes
   sont proposées dans la corbeille et importées comme ombres gardées.
   Limite : deux adresses différentes du même distant (https et ssh) donnent deux copies.
-- ⏳ Reste à faire : la **détection d'une branche fusionnée** (aujourd'hui, seule la
-  suppression d'une branche envoie son ombre en corbeille).
+- ✅ **Branche fusionnée** (12/11/2026) : l'ombre d'une branche fusionnée dans son
+  parent part aussi en corbeille (7 jours), comme celle d'une branche supprimée ; la
+  branche elle-même n'est pas touchée. Exception : la branche actuelle garde son ombre
+  (on la continue peut-être). Détection : celle de l'arbre (`merged_into`), qui ne voit
+  pas les fusions faites sur le serveur ou par « squash » (d'où la corbeille plutôt
+  qu'une suppression).
+
+**La V1.5 est terminée.**
 
 ---
 
@@ -157,8 +163,8 @@ Scénarios couverts par des tests automatisés :
 ## Feuille de route
 
 - **V1** ✅ : HUD, actions de base, chronologie et annulation, arbre des branches
-- **V1.5** ✅ (hors « plus tard ») : mémoire locale (branches fantômes, sauvegardes
-  automatiques, corbeille)
+- **V1.5** ✅ : mémoire locale (branches fantômes, sauvegardes automatiques, corbeille
+  des branches supprimées ou fusionnées, `rewind watch`, copie hors du dépôt)
 - **V2** ✅ : voyager dans le temps et comprendre (détail ci-dessous)
 - **V3** : IA (détail ci-dessous)
 - **V4** (commencée, avancée avant la V3 à la demande de l'utilisateur) : interface

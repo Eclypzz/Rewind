@@ -157,6 +157,68 @@ fn la_corbeille_des_ombres() {
     cleanup(dir);
 }
 
+/// Une branche fusionnée (mais pas supprimée) : son travail est dans son parent,
+/// son ombre part aussi à la corbeille, une seule fois.
+#[test]
+fn l_ombre_d_une_branche_fusionnee_part_a_la_corbeille() {
+    let dir = repo_with_commit("ombrefusion");
+    let repo = Repo::discover(&dir).unwrap();
+    repo.create_branch("f1", "main").unwrap();
+    repo.switch_branch("f1").unwrap();
+    commit_file(&dir, "f1.txt", "début", "Début de f1");
+    write(&dir, "f1.txt", "suite jamais commitée");
+    repo.autosave().unwrap();
+    git(&dir, &["commit", "-q", "-am", "Fin de f1"]);
+    repo.switch_branch("main").unwrap();
+    git(
+        &dir,
+        &["merge", "-q", "--no-ff", "-m", "Fusion de f1", "f1"],
+    );
+
+    let today = now();
+    repo.sweep_shadows(today).unwrap();
+    assert!(
+        !repo.shadows().unwrap().contains(&"f1".to_string()),
+        "l'ombre a quitté les branches vivantes"
+    );
+    let trash = repo.trash().unwrap();
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].branch, "f1");
+    assert!(
+        git(&dir, &["branch", "--list", "f1"]).contains("f1"),
+        "la branche elle-même n'est pas touchée"
+    );
+
+    // Un second rangement ne la met pas deux fois à la corbeille.
+    repo.sweep_shadows(today + 60).unwrap();
+    assert_eq!(repo.trash().unwrap().len(), 1);
+    cleanup(dir);
+}
+
+/// La branche sur laquelle on travaille garde son ombre, même si elle est
+/// fusionnée : on est peut-être en train de la continuer.
+#[test]
+fn la_branche_actuelle_garde_son_ombre_meme_fusionnee() {
+    let dir = repo_with_commit("ombrefusionactuelle");
+    let repo = Repo::discover(&dir).unwrap();
+    repo.create_branch("f1", "main").unwrap();
+    repo.switch_branch("f1").unwrap();
+    commit_file(&dir, "f1.txt", "début", "Début de f1");
+    repo.switch_branch("main").unwrap();
+    git(
+        &dir,
+        &["merge", "-q", "--no-ff", "-m", "Fusion de f1", "f1"],
+    );
+    repo.switch_branch("f1").unwrap();
+    write(&dir, "f1.txt", "on continue f1");
+    repo.autosave().unwrap();
+
+    repo.sweep_shadows(now()).unwrap();
+    assert!(repo.shadows().unwrap().contains(&"f1".to_string()));
+    assert!(repo.trash().unwrap().is_empty());
+    cleanup(dir);
+}
+
 #[test]
 fn garder_une_ombre_au_dela_de_7_jours() {
     let dir = repo_with_commit("ombregarder");

@@ -193,9 +193,9 @@ Scénarios couverts par des tests automatisés :
   rewind lui-même ne coûte que 3 à 4 Mo : le reste est le pilote OpenGL et le cadre
   d'egui, incompressibles sans changer de bibliothèque d'interface. On garde glow.
 - **V3** (IA) : repoussée après l'interface graphique.
-- **Plugin rewind-notes** (décidé le 12/11/2026) : les notes liées aux fichiers et la
-  documentation vivante forment un plugin à part entière, pas une version de rewind
-  (détail ci-dessous)
+- **rewind-notes** (décidé le 12/11/2026) : les notes synchronisées avec le code
+  forment un outil à part, construit sur `rewind-core`, avec son propre périmètre :
+  [`notes/SCOPE.md`](notes/SCOPE.md)
 - **HUD cliquable** ✅ (première version, novembre 2026) : tout raccourci affiché est un
   bouton (détecté à l'écran : touche sur fond gris), fichiers, lignes des listes, onglets,
   menus et choix cliquables ; molette partout. À affiner selon l'usage réel.
@@ -253,39 +253,12 @@ Scénarios couverts par des tests automatisés :
 
 **La V2 est terminée.**
 
-### Plugin rewind-notes — Notes liées aux fichiers et documentation vivante
+### rewind-notes
 
-Proposée le 10/11/2026 ; le 12/11/2026, l'utilisateur décide d'en faire un **plugin à
-part entière**, séparé de rewind.
-
-**Forme envisagée** (à confirmer au démarrage) :
-- une crate à part, `notes/` (`rewind-notes`), qui ne dépend que de l'API publique de
-  `rewind-core` (par exemple `file_history` pour la détection d'obsolescence) : `core`
-  n'apprend rien des notes ;
-- branchée dans le terminal et dans l'application par une *feature* Cargo (`notes`) :
-  un plugin intégré à la compilation, simple et sûr, plutôt qu'un chargement dynamique
-  de bibliothèques (fragile en Rust, faute d'ABI stable) ;
-- rewind fonctionne exactement pareil sans lui.
-
-**Objectif** : attacher au code le *pourquoi* et le *comment s'en servir* (instructions,
-consignes, transmission entre développeurs), là où rewind montre déjà le *quand* et le
-*comment ça a changé*.
-
-**Première étape** :
-- une note attachée à un fichier (et plus tard à quelques lignes), visible dans le HUD ;
-- **détection d'obsolescence** : la note est épinglée à une version du fichier ; si le
-  fichier change ensuite, rewind le signale (« le fichier a changé depuis cette note ») ;
-- décision à prendre : notes dans des fichiers du dépôt (partagées, relues en revue de
-  code) ou dans une référence Git cachée (invisibles, moins faciles à partager).
-
-**Plus tard** :
-- manuel utilisateur construit à partir des notes et de l'arborescence du code ;
-- **fiche d'une fonctionnalité** (une branche de l'arbre) : ses notes, ses versions,
-  l'état de ses tests et sa **démo générée par le code** (comme `docs/demo.svg`),
-  exportable en page pour la présenter à un client.
-
-**Vigilance** : c'est presque un second produit (documentation et présentation) ;
-commencer petit.
+Les notes liées au code et la documentation vivante sont devenues un outil à part,
+construit sur `rewind-core` : périmètre, analyse de l'existant et étapes N1 à N5 dans
+[`notes/SCOPE.md`](notes/SCOPE.md). La seule évolution demandée à rewind est une
+action publique et annulable pour modifier un passage de fichier (`apply_edit`).
 
 ### V3 — IA
 

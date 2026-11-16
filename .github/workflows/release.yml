@@ -48,7 +48,7 @@ jobs:
         run: |
           $nom = "rewind-${{ github.ref_name }}-${{ matrix.cible }}"
           New-Item -ItemType Directory $nom | Out-Null
-          Copy-Item target/release/rewind.exe, target/release/rewind-gui.exe, LICENSE, README.md $nom
+          Copy-Item target/release/rewind.exe, target/release/rewind-gui.exe, LICENSE, README.md, README.fr.md $nom
           Compress-Archive -Path $nom -DestinationPath "$nom.zip"
 
       - name: Archive Linux (.tar.gz)
@@ -56,7 +56,7 @@ jobs:
         run: |
           nom="rewind-${{ github.ref_name }}-${{ matrix.cible }}"
           mkdir "$nom"
-          cp target/release/rewind target/release/rewind-gui LICENSE README.md "$nom"
+          cp target/release/rewind target/release/rewind-gui LICENSE README.md README.fr.md "$nom"
           tar czf "$nom.tar.gz" "$nom"
 
       # L'archive passe à l'étape suivante.

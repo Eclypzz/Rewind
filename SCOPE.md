@@ -1,276 +1,271 @@
-# rewind — Périmètre du projet
+# rewind — Project scope
 
-> Document de référence. Toute nouvelle idée est comparée à ce périmètre :
-> soit elle entre dans la version en cours, soit elle attend une version suivante.
+*English · [Français](SCOPE.fr.md)*
+
+> Reference document. Every new idea is compared with this scope: either it fits the
+> current version, or it waits for a later one.
 
 ## Vision
 
-**Ne plus jamais être perdu dans son propre projet.**
+**Never be lost in your own project again.**
 
-rewind a deux missions :
+rewind has two missions:
 
-1. **Simplifier Git** : des actions simples, et chaque action peut être annulée.
-2. **Donner une vue aérienne du projet et de son cycle de vie** : une carte des
-   fonctionnalités (branches), de leurs versions, et un retour en arrière facile
-   et visuel, pour retrouver rapidement l'origine d'un problème.
+1. **Simplify Git**: simple actions, and every action can be undone.
+2. **Give a bird's-eye view of the project and its lifecycle**: a map of the features
+   (branches), their versions, and an easy, visual way back, to quickly find where a
+   problem comes from.
 
-Exemple type : un étudiant fait un mauvais commit, ou s'aperçoit qu'après
-plusieurs commits certaines fonctionnalités ne marchent plus. Avec rewind, il
-revient en arrière sur ses fichiers sans risque et trouve vite la cause.
+Typical example: a student makes a bad commit, or notices after several commits that
+some features no longer work. With rewind, they go back on their files safely and
+quickly find the cause.
 
-## Règle d'or
+## Golden rule
 
-**Aucune action faite avec l'outil ne doit pouvoir faire perdre du travail.**
+**No action taken with the tool can ever lose work.**
 
-Avant chaque opération risquée, l'outil crée automatiquement un point de
-sauvegarde (référence Git cachée `refs/rewind/...`), sans toucher aux fichiers
-de l'utilisateur.
+Before every risky operation, the tool automatically creates a save point (a hidden
+Git reference `refs/rewind/...`), without touching the project's files.
 
-## Utilisateur cible
+## Target user
 
-Développeur débutant ou intermédiaire qui connaît les bases de Git mais a peur
-de casser quelque chose.
-
----
-
-## V1 — Dans le périmètre
-
-| Domaine        | Fonctionnalités |
-|----------------|-----------------|
-| HUD            | Branche actuelle, fichiers modifiés / indexés / non suivis, avance ou retard sur le distant |
-| Actions        | Indexer / désindexer un fichier, commit, créer / changer / renommer / supprimer une branche, fetch, pull, push |
-| Arbre          | Carte des branches en arborescence (fonctionnalités et sous-fonctionnalités), panneau des versions (commits) de la branche sélectionnée, menu contextuel au clic droit ou au clavier |
-| Filiation      | rewind enregistre de quelle branche part chaque nouvelle branche ; pour les branches créées ailleurs, il la déduit (reflog, point de départ commun) |
-| Sécurité       | Aperçu et confirmation avant toute action risquée, snapshot automatique |
-| Chronologie    | Historique lisible des actions (outil + reflog Git), avec horodatage |
-| Annulation     | « Annuler la dernière action » et « Revenir à ce point » |
-| Récupération   | Retrouver un commit perdu ou une branche supprimée |
-
-## V1 — Hors périmètre (volontairement)
-
-- Merge, rebase, résolution de conflits (la V1 signale seulement un conflit en cours) :
-  le menu de l'arbre affiche « Fusionner (V2) » sans le proposer
-- Statuts des branches, historique d'un fichier, recherche du commit fautif (V2)
-- IA (V3)
-- Interface graphique (V4, Tauri)
-- Submodules, LFS, plusieurs dépôts ouverts en même temps
-- Gestion de l'authentification (déléguée au Git installé)
-
-## Limites assumées
-
-- **Un push ne s'annule pas réellement** : l'outil propose un `revert`
-  (nouveau commit inverse) et avertit clairement. ✅ (16/11/2026) : annuler, revenir
-  avant une action ou « revenir ici » sont refusés s'ils retiraient d'une branche des
-  commits déjà sur sa branche distante ; le terminal et l'application proposent alors
-  de les défaire par un commit inverse (aperçu, annulable). Exception : annuler une
-  récupération du distant (pull) reste permis (la branche est seulement en retard). Un
-  revert qui buterait sur un conflit est refusé sans rien toucher.
-- **Les actions faites hors de l'outil** ne sont protégées que par le reflog
-  de Git, sans les snapshots de l'outil (réponse prévue en V1.5).
+A beginner or intermediate developer who knows the basics of Git but is afraid of
+breaking something.
 
 ---
 
-## V1.5 — Mémoire locale
+## V1 — In scope
 
-**Objectif** : protéger aussi le travail **jamais commité** contre les actions faites
-hors de rewind (`git reset --hard`, « resync with base » dans un autre outil, etc.).
+| Area           | Features |
+|----------------|----------|
+| HUD            | Current branch, modified / staged / untracked files, ahead or behind the remote |
+| Actions        | Stage / unstage a file, commit, create / switch / rename / delete a branch, fetch, pull, push |
+| Tree           | Map of the branches as a tree (features and sub-features), panel with the versions (commits) of the selected branch, context menu on right-click or from the keyboard |
+| Lineage        | rewind records which branch each new branch starts from; for branches created elsewhere, it infers it (reflog, common starting point) |
+| Safety         | Preview and confirmation before any risky action, automatic snapshot |
+| Timeline       | Readable history of actions (tool + Git reflog), with timestamps |
+| Undo           | "Undo the last action" and "Go back to this point" |
+| Recovery       | Find a lost commit or a deleted branch |
 
-### Branches fantômes
+## V1 — Out of scope (on purpose)
 
-Chaque branche a son « ombre », qui la suit et sauvegarde son avancement :
+- Merge, rebase, conflict resolution (V1 only reports a conflict in progress): the
+  tree menu shows "Merge (V2)" without offering it
+- Branch statuses, file history, finding the faulty commit (V2)
+- AI (V3)
+- Desktop app (V4)
+- Submodules, LFS, several repositories open at once
+- Authentication handling (left to the installed Git)
+
+## Accepted limits
+
+- **A push can't really be undone**: the tool offers a `revert` (new inverse commit)
+  and warns clearly. ✅ (16/11/2026): undo, going back before an action or "go back
+  here" are refused if they would remove from a branch commits already on its remote
+  branch; the terminal and the app then offer to undo them with an inverse commit
+  (preview, undoable). Exception: undoing a fetch from the remote (pull) is still
+  allowed (the branch is only behind). A revert that would hit a conflict is refused
+  without touching anything.
+- **Actions taken outside the tool** are only protected by Git's reflog, without the
+  tool's snapshots (answer planned in V1.5).
+
+---
+
+## V1.5 — Local memory
+
+**Goal**: also protect **never-committed** work against actions taken outside rewind
+(`git reset --hard`, "resync with base" in another tool, etc.).
+
+### Shadow branches
+
+Each branch has its "shadow", which follows it and saves its progress:
 
 ```text
 main ──●──●
            \
-1           ●────────●             ← vrais commits
+1           ●────────●             ← real commits
              \        \
-ombre de 1    ○──○──○──○──○──○     ← sauvegardes automatiques
+shadow of 1   ○──○──○──○──○──○     ← automatic saves
 ```
 
-| Domaine         | Fonctionnalités |
-|-----------------|-----------------|
-| Stockage        | Une référence cachée par branche : `refs/rewind/shadow/<branche>`. Jamais une vraie branche (pas de pollution de la liste, pas de push accidentel, pas de collision de noms) |
-| Sauvegarde      | Commit automatique sur l'ombre, uniquement si le dossier de travail a changé, pendant que le HUD est ouvert (intervalle de 30 à 60 s) |
-| Historique      | Sauvegardes chaînées entre elles ; quand la branche reçoit un vrai commit, l'ombre s'y raccroche |
-| Restauration    | Sauvegardes visibles dans la chronologie, avec aperçu ; restauration de tout le dossier ou d'un seul fichier |
-| Cycle de vie    | Branche supprimée ou détectée comme fusionnée → ombre en corbeille 7 jours → suppression. Option « garder cette ombre » |
-| Affichage       | Dans le HUD sous la forme « 1 · ombre » |
+| Area            | Features |
+|-----------------|----------|
+| Storage         | One hidden reference per branch: `refs/rewind/shadow/<branch>`. Never a real branch (doesn't pollute the list, no accidental push, no name collision) |
+| Saving          | Automatic commit on the shadow, only if the working folder changed, while the HUD is open (every 30 to 60 s) |
+| History         | Saves chained together; when the branch gets a real commit, the shadow attaches to it |
+| Restore         | Saves visible in the timeline, with a preview; restore the whole folder or a single file |
+| Lifecycle       | Branch deleted or detected as merged → shadow in the trash for 7 days → deletion. "Keep this shadow" option |
+| Display         | In the HUD as "1 · ombre" (shadow) |
 
-### Points d'attention
+### Points of attention
 
-- **Détection du merge peu fiable** (squash, rebase merge, merge sur le serveur) :
-  d'où la corbeille plutôt qu'une suppression immédiate.
-- **Fichiers ignorés** (`.env`, `node_modules`…) : non sauvegardés. Une liste
-  d'exceptions pourra être ajoutée.
-- **Secrets** : les sauvegardes peuvent contenir des mots de passe présents dans les
-  fichiers. Elles restent locales (un push normal n'envoie pas `refs/rewind/`) ;
-  à documenter clairement dans le README.
+- **Merge detection is unreliable** (squash, rebase merge, merge on the server): hence
+  the trash rather than an immediate deletion.
+- **Ignored files** (`.env`, `node_modules`…): not saved. An exception list may be
+  added.
+- **Secrets**: saves may contain passwords present in the files. They stay local (a
+  normal push doesn't send `refs/rewind/`); to be documented clearly in the README.
 
-### Plus tard (dans la V1.5)
+### Later (within V1.5)
 
-- **Mode tâche de fond** `rewind watch` : protection même quand le HUD est fermé.
-- **Stockage hors du dépôt** (`~/.rewind/<projet>/`) : survit à une suppression du
-  dossier ou à un reclonage, ce que des ombres stockées dans `.git` ne permettent pas.
+- **Background mode** `rewind watch`: protection even when the HUD is closed.
+- **Storage outside the repository** (`~/.rewind/<project>/`): survives deleting the
+  folder or recloning, which shadows stored in `.git` can't.
 
-### Critères de réussite de la V1.5
+### V1.5 success criteria
 
-1. Travail jamais commité écrasé par un `git reset --hard` fait hors de rewind → récupéré
-2. Un seul fichier restauré depuis une sauvegarde, sans toucher aux autres
-3. Ombre qui suit la branche après un vrai commit
-4. Branche supprimée → ombre en corbeille, toujours restaurable pendant 7 jours
+1. Never-committed work overwritten by a `git reset --hard` run outside rewind → recovered
+2. A single file restored from a save, without touching the others
+3. Shadow following the branch after a real commit
+4. Branch deleted → shadow in the trash, still restorable for 7 days
 
-### État (novembre 2026)
+### Status (November 2026)
 
-- ✅ Les 4 critères sont couverts par des tests (`core/tests/shadow.rs`).
-- ✅ Dans le HUD : sauvegarde automatique toutes les 30 s pendant que rewind est ouvert,
-  onglets « Sauvegardes auto » et « Corbeille » dans la chronologie, « · ombre » dans
-  l'arbre et l'en-tête.
-- ✅ **Mode tâche de fond** (12/11/2026) : `rewind watch [dossiers…]` ou
-  `rewind watch --recents` sauvegarde toutes les 30 s sans le HUD, jusqu'à `Ctrl+C` ;
-  un dépôt en erreur n'arrête pas les autres. Démarrage avec Windows : raccourci dans
-  `shell:startup` (documenté, pas automatisé).
-- ✅ **Stockage hors du dépôt** (12/11/2026) : une copie des ombres dans un dépôt Git
-  nu par projet (`<config rewind>/sauvegardes/<projet>-<empreinte>`), mise à jour après
-  chaque sauvegarde (HUD, application, `rewind watch`). Projet reconnu par l'adresse de
-  `origin` (sinon le chemin du dossier). Dans un dépôt recloné, les sauvegardes absentes
-  sont proposées dans la corbeille et importées comme ombres gardées.
-  Limite : deux adresses différentes du même distant (https et ssh) donnent deux copies.
-- ✅ **Branche fusionnée** (12/11/2026) : l'ombre d'une branche fusionnée dans son
-  parent part aussi en corbeille (7 jours), comme celle d'une branche supprimée ; la
-  branche elle-même n'est pas touchée. Exception : la branche actuelle garde son ombre
-  (on la continue peut-être). Détection : celle de l'arbre (`merged_into`), qui ne voit
-  pas les fusions faites sur le serveur ou par « squash » (d'où la corbeille plutôt
-  qu'une suppression).
+- ✅ The 4 criteria are covered by tests (`core/tests/shadow.rs`).
+- ✅ In the HUD: automatic save every 30 s while rewind is open, "Sauvegardes auto"
+  (automatic saves) and "Corbeille" (trash) tabs in the timeline, "· ombre" in the tree
+  and the header.
+- ✅ **Background mode** (12/11/2026): `rewind watch [folders…]` or
+  `rewind watch --recents` saves every 30 s without the HUD, until `Ctrl+C`; a
+  repository in error doesn't stop the others. Starting with Windows: a shortcut in
+  `shell:startup` (documented, not automated).
+- ✅ **Storage outside the repository** (12/11/2026): a copy of the shadows in a bare
+  Git repository per project (`<rewind config>/sauvegardes/<project>-<fingerprint>`),
+  updated after each save (HUD, app, `rewind watch`). The project is recognised by the
+  address of `origin` (otherwise the folder's path). In a recloned repository, the
+  missing saves are offered in the trash and imported as kept shadows.
+  Limit: two different addresses of the same remote (https and ssh) give two copies.
+- ✅ **Merged branch** (12/11/2026): the shadow of a branch merged into its parent also
+  goes to the trash (7 days), like that of a deleted branch; the branch itself isn't
+  touched. Exception: the current branch keeps its shadow (work may continue on it).
+  Detection: the tree's (`merged_into`), which doesn't see merges done on the server
+  or by squash (hence the trash rather than a deletion).
 
-**La V1.5 est terminée.**
+**V1.5 is done.**
 
 ---
 
-## Choix techniques
+## Technical choices
 
-- **Langage** : Rust
-- **Interface** : Ratatui (terminal)
-- **Pilotage de Git** : appel du binaire `git` installé (comportement identique,
-  authentification gérée par Git)
-- **Plateforme** : Windows d'abord, code compatible Linux / macOS
-- **Architecture** : séparation stricte entre `core` (logique Git) et `tui` (affichage)
+- **Language**: Rust
+- **Interface**: Ratatui (terminal)
+- **Driving Git**: calling the installed `git` binary (identical behaviour,
+  authentication handled by Git)
+- **Platform**: Windows first, code compatible with Linux / macOS
+- **Architecture**: strict separation between `core` (Git logic) and `tui` (display)
 
-## Critères de réussite de la V1
+## V1 success criteria
 
-Scénarios couverts par des tests automatisés :
+Scenarios covered by automated tests:
 
-1. Commit puis annulation → retour exact à l'état précédent
-2. Modifications non commitées effacées par erreur → récupérées
-3. Branche supprimée → restaurée
-4. Changement de branche avec du travail en cours → rien n'est perdu
-5. README avec un GIF de démo
+1. Commit then undo → exact return to the previous state
+2. Uncommitted changes erased by mistake → recovered
+3. Deleted branch → restored
+4. Switching branch with work in progress → nothing is lost
+5. README with a demo GIF
 
-## Feuille de route
+## Roadmap
 
-- **V1** ✅ : HUD, actions de base, chronologie et annulation, arbre des branches
-- **V1.5** ✅ : mémoire locale (branches fantômes, sauvegardes automatiques, corbeille
-  des branches supprimées ou fusionnées, `rewind watch`, copie hors du dépôt)
-- **V2** ✅ : voyager dans le temps et comprendre (détail ci-dessous)
-- **V3** : IA (détail ci-dessous)
-- **V4** (commencée, avancée avant la V3 à la demande de l'utilisateur) : interface
-  graphique branchée sur le même `core`, avec la carte du projet en vrai graphique
-  (bulles, liens courbes). **egui** plutôt que Tauri : interface 100 % Rust dessinée par
-  la carte graphique, sans navigateur embarqué (Tauri embarque WebView2, bien plus
-  gourmand en mémoire). Première version : fichiers, arbre en bulles avec menu au clic
-  droit, chronologie, annuler, pull / push, choix du dépôt, sauvegarde auto ; Git tourne
-  en arrière-plan (la fenêtre ne gèle jamais). Fonctions avancées portées ✅ : conflits,
-  versions d'un fichier (barre de temps, comparaison, retour), commit fautif (à la main
-  ou automatique), assemblage, rebase, et la chronologie complète (historique Git et
-  commits perdus, sauvegardes auto, corbeille des branches) : l'application fait
-  désormais tout ce que fait le terminal. Animations fluides (fondus, indicateur qui
-  glisse, bulles au survol).
+- **V1** ✅: HUD, basic actions, timeline and undo, branch tree
+- **V1.5** ✅: local memory (shadow branches, automatic saves, trash for deleted or
+  merged branches, `rewind watch`, copy outside the repository)
+- **V2** ✅: time travel and understanding (details below)
+- **V3**: AI (details below)
+- **V4** (started, brought forward before V3: a desktop app first): a graphical
+  interface plugged into the same `core`, with the project map as a real graph
+  (bubbles, curved links). **egui** rather than Tauri: a 100 % Rust interface drawn by
+  the graphics card, with no embedded browser (Tauri embeds WebView2, much hungrier for
+  memory). First version: files, bubble tree with a right-click menu, timeline, undo,
+  pull / push, repository picker, automatic saves; Git runs in the background (the
+  window never freezes). Advanced features ported ✅: conflicts, file versions
+  (timeline, comparison, going back), faulty commit (manual or automatic), combining
+  versions, rebase, and the full timeline (Git history and lost commits, automatic
+  saves, branch trash): the app now does everything the terminal does. Smooth
+  animations (fades, sliding indicator, bubbles on hover).
 
-  **Mémoire (mesurée le 12/11/2026, version optimisée, Windows, carte AMD) :**
+  **Memory (measured on 12/11/2026, optimised build, Windows, AMD graphics card):**
 
-  | Variante | Mémoire (working set) |
-  |----------|----------------------|
-  | Fenêtre egui vide (plancher) | 142 Mo |
-  | rewind-gui, rendu OpenGL (glow, choisi) | 145 Mo |
-  | rewind-gui, rendu wgpu + Vulkan | 223 Mo |
-  | rewind-gui, rendu wgpu + DirectX 12 | 300 Mo |
-  | Sans accélération matérielle | ne démarre pas (pas d'OpenGL logiciel) |
+  | Variant | Memory (working set) |
+  |---------|----------------------|
+  | Empty egui window (floor) | 142 MB |
+  | rewind-gui, OpenGL rendering (glow, chosen) | 145 MB |
+  | rewind-gui, wgpu + Vulkan rendering | 223 MB |
+  | rewind-gui, wgpu + DirectX 12 rendering | 300 MB |
+  | Without hardware acceleration | doesn't start (no software OpenGL) |
 
-  rewind lui-même ne coûte que 3 à 4 Mo : le reste est le pilote OpenGL et le cadre
-  d'egui, incompressibles sans changer de bibliothèque d'interface. On garde glow.
-- **V3** (IA) : repoussée après l'interface graphique.
-- **rewind-notes** (décidé le 12/11/2026) : les notes synchronisées avec le code
-  forment un outil à part, construit sur `rewind-core`, avec son propre périmètre :
+  rewind itself only costs 3 to 4 MB: the rest is the OpenGL driver and egui's
+  framework, which can't be shrunk without changing the interface library. glow stays.
+- **V3** (AI): postponed until after the desktop app.
+- **rewind-notes** (decided on 12/11/2026): notes kept in sync with the code form a
+  separate tool, built on `rewind-core`, with its own scope (in French):
   [`notes/SCOPE.md`](notes/SCOPE.md)
-- **HUD cliquable** ✅ (première version, novembre 2026) : tout raccourci affiché est un
-  bouton (détecté à l'écran : touche sur fond gris), fichiers, lignes des listes, onglets,
-  menus et choix cliquables ; molette partout. À affiner selon l'usage réel.
+- **Clickable HUD** ✅ (first version, November 2026): every displayed shortcut is a
+  button (detected on screen: key on a grey background), files, list rows, tabs, menus
+  and choices are clickable; mouse wheel everywhere. To be refined with real use.
 
-### V2 — Voyager dans le temps et comprendre
+### V2 — Time travel and understanding
 
-| Domaine              | Fonctionnalités |
-|----------------------|-----------------|
-| Cycle de vie         | Statut de chaque branche dans l'arbre (en cours, fusionnée, abandonnée) ; une branche fusionnée ou supprimée reste sur la carte sous forme de fiche légère (nom, parent, dates, dernier commit) |
-| Versions d'un fichier| Historique d'un seul fichier, restauration d'un seul fichier à une version donnée, barre de temps pour faire défiler les versions |
-| Trouver la cause     | « Chercher le commit qui a cassé » : recherche par dichotomie (`git bisect`) visuelle, manuelle (« ça marche ? oui / non ») ou automatique (lancement des tests à chaque étape) |
-| Merge                | Aperçu du merge sans rien toucher (`git merge-tree`), merge annulable depuis le menu, explication des conflits, résolution automatique des faux conflits (espaces, fins de ligne), proposition de lancer la compilation ou les tests après le merge |
-| Assemblage de versions | Combiner des versions de fonctionnalités qui n'ont jamais coexisté (ex. F1 v2 + F2 v3) sur une **branche d'essai**, avec aperçu ; les branches d'origine ne sont jamais touchées |
-| Diffs                | Différences entre deux versions d'une branche ou d'un fichier |
-| Rebase               | Rebase annulable |
+| Area                 | Features |
+|----------------------|----------|
+| Lifecycle            | Status of each branch in the tree (in progress, merged, abandoned); a merged or deleted branch stays on the map as a light card (name, parent, dates, last commit) |
+| File versions        | History of a single file, restoring a single file to a given version, a timeline to scroll through versions |
+| Find the cause       | "Find the commit that broke it": visual bisection (`git bisect`), manual ("does it work? yes / no") or automatic (running the tests at each step) |
+| Merge                | Merge preview without touching anything (`git merge-tree`), undoable merge from the menu, explanation of conflicts, automatic resolution of false conflicts (whitespace, line endings), offer to run the build or the tests after the merge |
+| Combining versions   | Combine feature versions that never coexisted (e.g. F1 v2 + F2 v3) on a **trial branch**, with a preview; the original branches are never touched |
+| Diffs                | Differences between two versions of a branch or a file |
+| Rebase               | Undoable rebase |
 
-#### État de la V2
+#### V2 status
 
-- ✅ **Trouver la cause** : recherche par dichotomie écrite dans rewind (pas `git bisect`),
-  sur les commits de la branche (premier parent). Mode manuel (o / n) ou automatique
-  (une commande : code 0 = ça marche). Exige que tout soit commité, bloque les autres
-  actions pendant la recherche, revient toujours au point de départ, et reprend après
-  une fermeture de rewind. Lancement : menu de la branche actuelle dans l'arbre.
-- ✅ **Merge avec aperçu** : simulation en mémoire (`git merge-tree`) : commits apportés,
-  fichiers modifiés, conflits ; à jour / avance rapide / fusion ; faux conflits d'espaces
-  réglés automatiquement (`-X ignore-space-change`) ; fusion annulable ; « Fusionner dans
-  la branche actuelle… » dans le menu des autres branches. Une fusion qui laisserait de
-  vrais conflits est refusée (rien n'est touché).
-- ✅ **Résolution des conflits** : la fusion peut être lancée malgré des conflits ; vue de
-  résolution avec, pour chaque conflit, « ta version » et « leur version » ; par fichier :
-  garder ma version, garder la leur, ou « corrigé moi-même » (refusé s'il reste des
-  marqueurs) ; terminer, ou abandonner (retour exact à l'état d'avant) ; une fusion
-  terminée s'annule d'un coup avec u. La vue s'ouvre aussi pour une fusion lancée hors
-  de rewind, et reprend après une fermeture.
-- ✅ **Pull quand les deux côtés ont avancé** : il fusionne le distant (et ouvre la
-  résolution s'il y a des conflits).
-- ✅ **Versions d'un fichier** : historique d'un seul fichier (suit les renommages), barre
-  de temps (●──●──◉), ce que chaque version a changé (diff), retour du fichier à une
-  version sans toucher aux autres (annulable). Touche `v` sur un fichier ; `c` compare
-  deux versions quelconques.
-- ✅ **Cycle de vie** : « fusionnée dans <parent> » dans l'arbre (fusion en avance rapide
-  comprise) ; une branche supprimée reste sur la carte en fantôme (fusionnée ou
-  abandonnée), avec recréation ou retrait de la carte. Une branche supprimée hors de
-  rewind (`git branch -D`) est retrouvée grâce au reflog de HEAD.
-- ✅ **Assemblage de versions** : « F1 v2 + F2 v3 » sur une branche d'essai rattachée à F1,
-  avec aperçu ; branches d'origine intactes ; annulable d'un coup ; conflits → résolution.
-- ✅ **Rebase annulable** : aperçu (commits rejoués, conflits probables, commits déjà
-  envoyés) ; un rebase qui s'arrêterait sur un conflit est refusé sans rien toucher.
+- ✅ **Find the cause**: bisection written in rewind (not `git bisect`), on the
+  branch's commits (first parent). Manual mode (y / n) or automatic (a command: exit
+  code 0 = it works). Requires everything to be committed, blocks other actions during
+  the search, always comes back to the starting point, and resumes after rewind is
+  closed. Started from the current branch's menu in the tree.
+- ✅ **Merge with preview**: in-memory simulation (`git merge-tree`): commits brought
+  in, files changed, conflicts; up to date / fast-forward / merge; whitespace-only
+  conflicts solved automatically (`-X ignore-space-change`); undoable merge; "Merge
+  into the current branch…" in the other branches' menu. A merge that would leave real
+  conflicts is refused (nothing is touched).
+- ✅ **Conflict resolution**: the merge can be started despite conflicts; a resolution
+  view showing, for each conflict, "your version" and "their version"; per file: keep
+  mine, keep theirs, or "fixed it myself" (refused if markers remain); finish, or abort
+  (exact return to the previous state); a finished merge is undone in one go with u.
+  The view also opens for a merge started outside rewind, and resumes after closing.
+- ✅ **Pull when both sides moved**: it merges the remote (and opens the resolution
+  view if there are conflicts).
+- ✅ **File versions**: history of a single file (follows renames), timeline
+  (●──●──◉), what each version changed (diff), returning the file to a version without
+  touching the others (undoable). Key `v` on a file; `c` compares any two versions.
+- ✅ **Lifecycle**: "merged into <parent>" in the tree (fast-forward merges included);
+  a deleted branch stays on the map as a ghost (merged or abandoned), which can be
+  recreated or removed from the map. A branch deleted outside rewind (`git branch -D`)
+  is found again through HEAD's reflog.
+- ✅ **Combining versions**: "F1 v2 + F2 v3" on a trial branch attached to F1, with a
+  preview; original branches untouched; undoable in one go; conflicts → resolution.
+- ✅ **Undoable rebase**: preview (replayed commits, likely conflicts, commits already
+  pushed); a rebase that would stop on a conflict is refused without touching anything.
 
-**Limites assumées de la V2** :
-- Recherche du commit fautif : sur les commits « principaux » de la branche (premier parent).
-- Rebase : pas de résolution de conflits commit par commit (une fusion est proposée).
-- Assemblage : Git combine le texte ; la vérification que tout fonctionne ensemble est
-  à faire par les tests (et l'aide de l'IA en V3).
+**Accepted limits of V2**:
+- Faulty commit search: on the branch's "main" commits (first parent).
+- Rebase: no commit-by-commit conflict resolution (a merge is offered instead).
+- Combining: Git combines the text; checking that everything works together is up to
+  the tests (and AI help in V3).
 
-**La V2 est terminée.**
+**V2 is done.**
 
 ### rewind-notes
 
-Les notes liées au code et la documentation vivante sont devenues un outil à part,
-construit sur `rewind-core` : périmètre, analyse de l'existant et étapes N1 à N5 dans
-[`notes/SCOPE.md`](notes/SCOPE.md). La seule évolution demandée à rewind est une
-action publique et annulable pour modifier un passage de fichier (`apply_edit`).
+Notes linked to the code and living documentation have become a separate tool, built
+on `rewind-core`: scope, analysis of existing tools and steps N1 to N5 in
+[`notes/SCOPE.md`](notes/SCOPE.md) (in French). The only change it needs from rewind
+is a public, undoable action to edit a passage of a file (`apply_edit`).
 
-### V3 — IA
+### V3 — AI
 
-- Messages de commit générés à partir des changements
-- « Explique-moi » : ce qui s'est passé, une erreur Git, un conflit, en langage simple
-- Aide à la résolution des conflits
-- **Assemblage intelligent** : quand des versions combinées ne compilent pas ou ne
-  passent pas les tests (conflit sémantique), l'IA propose une correction et
-  l'explique. Tout reste sur la branche d'essai ; rien n'est garanti, mais tout
-  est vérifié et réversible.
+- Commit messages generated from the changes
+- "Explain it to me": what happened, a Git error, a conflict, in plain language
+- Help resolving conflicts
+- **Smart combining**: when combined versions don't build or don't pass the tests
+  (semantic conflict), the AI suggests a fix and explains it. Everything stays on the
+  trial branch; nothing is guaranteed, but everything is checked and reversible.

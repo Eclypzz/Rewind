@@ -1,6 +1,6 @@
 //! V1.5 — Mémoire locale : chaque branche a son « ombre », qui sauvegarde
 //! automatiquement le travail jamais commité. Ces tests sont les critères de
-//! réussite de la V1.5 inscrits dans SCOPE.md.
+//! réussite de la V1.5 inscrits dans SCOPE.fr.md.
 
 mod common;
 

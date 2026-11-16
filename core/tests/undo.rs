@@ -1,4 +1,4 @@
-//! Scénarios d'annulation : les critères de réussite de la V1 (voir SCOPE.md).
+//! Scénarios d'annulation : les critères de réussite de la V1 (voir SCOPE.fr.md).
 
 mod common;
 

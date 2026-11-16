@@ -286,6 +286,50 @@ pub(super) fn dialogs(ctx: &egui::Context, ws: &mut Workspace) {
             });
             Dialog::Rebase { preview }
         }
+        Dialog::Revert { commits, preview } => {
+            window("Commit déjà envoyé").show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Déjà envoyé sur le dépôt distant ({} commit(s)) :",
+                        preview.commits.len()
+                    ))
+                    .strong(),
+                );
+                for (short, subject) in preview.commits.iter().take(8) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(short).monospace().color(YELLOW));
+                        ui.label(subject);
+                    });
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    "Le retirer ici ne le retirerait pas de là-bas, et ta branche divergerait.",
+                );
+                ui.label(
+                    RichText::new(
+                        "Proposition : le défaire par un nouveau commit inverse (revert).",
+                    )
+                    .strong(),
+                );
+                ui.label(
+                    RichText::new(format!("Fichiers concernés : {}", preview.files.join(", ")))
+                        .color(DIM),
+                );
+                ui.label(
+                    RichText::new("Il suffira ensuite de l'envoyer. Annulable, comme toujours.")
+                        .color(DIM),
+                );
+                match yes_no(ui, "Défaire par un commit inverse") {
+                    Some(true) => {
+                        keep = false;
+                        ws.revert_commits(&commits);
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            });
+            Dialog::Revert { commits, preview }
+        }
         Dialog::RestoreFile { path, version } => {
             window("Revenir à cette version ?").show(ctx, |ui| {
                 ui.label(format!(

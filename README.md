@@ -269,7 +269,10 @@ C'est ce qui permet de dessiner la carte du projet.
 ### Ce qui n'est pas annulable
 
 - **Un push** : d'autres personnes ont pu récupérer les commits envoyés. rewind
-  affiche un aperçu et le dit clairement avant de confirmer.
+  affiche un aperçu et le dit clairement avant de confirmer. Ensuite, annuler un
+  commit déjà envoyé le ferait seulement disparaître de chez toi : rewind le refuse
+  et propose de le **défaire par un nouveau commit inverse** (revert), qu'il suffit
+  d'envoyer. Ce revert est lui-même annulable.
 - **Les fichiers ignorés** par `.gitignore` ne sont pas sauvegardés.
 
 Les snapshots restent **locaux** : un `git push` normal n'envoie pas `refs/rewind/`.

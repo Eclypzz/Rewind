@@ -12,7 +12,7 @@ use ratatui::layout::Rect;
 use rewind_core::{
     default_backup_dir, BisectStep, BranchNode, DiffLine, FileEntry, FileVersion, GitError,
     GitHistoryEntry, JournalEntry, MergeKind, MergePreview, MergeState, PushPreview, RebasePreview,
-    Repo, RepoStatus, RestorePreview, ShadowSave, Side, TrashEntry, Version,
+    Repo, RepoStatus, RestorePreview, RevertPreview, ShadowSave, Side, TrashEntry, Version,
 };
 
 /// Nombre de versions proposées comme « dernière version qui marchait ».
@@ -266,6 +266,12 @@ pub enum Mode {
     },
     /// Confirmation avant un rebase, avec l'aperçu.
     ConfirmRebase { preview: RebasePreview },
+    /// Annuler retirerait des commits déjà envoyés : on propose de les défaire par
+    /// un commit inverse (revert) à la place.
+    ConfirmRevert {
+        commits: Vec<String>,
+        preview: RevertPreview,
+    },
     /// Confirmation avant l'assemblage, avec l'aperçu.
     ConfirmAssembly {
         draft: AssemblyDraft,
@@ -661,7 +667,8 @@ impl App {
             | Mode::ConfirmAbortMerge
             | Mode::ConfirmFileRestore { .. }
             | Mode::ConfirmAssembly { .. }
-            | Mode::ConfirmRebase { .. }) => self.on_key_confirm(key.code, mode),
+            | Mode::ConfirmRebase { .. }
+            | Mode::ConfirmRevert { .. }) => self.on_key_confirm(key.code, mode),
         }
     }
 
@@ -1759,6 +1766,7 @@ impl App {
                         }
                     }
                     Mode::ConfirmRebase { preview } => self.repo.rebase(&preview.onto),
+                    Mode::ConfirmRevert { commits, .. } => self.repo.revert_commits(commits),
                     Mode::ConfirmFileRestore { path, version } => {
                         self.repo.restore_file_version(path, version)
                     }
@@ -1805,6 +1813,19 @@ impl App {
 
     /// Affiche le résultat d'une action puis rafraîchit l'écran.
     fn after_action(&mut self, result: Result<String, GitError>) {
+        // Annuler retirerait des commits déjà envoyés : au lieu d'un simple message
+        // d'erreur, on propose directement la bonne solution (un commit inverse).
+        if let Err(GitError::AlreadyPushed(commits)) = &result {
+            if let Ok(preview) = self.repo.preview_revert(commits) {
+                self.mode = Mode::ConfirmRevert {
+                    commits: commits.clone(),
+                    preview,
+                };
+                self.flash = None;
+                self.refresh();
+                return;
+            }
+        }
         self.flash = Some(match result {
             Ok(description) => Flash::Success(format!("✓ {description}   (u pour annuler)")),
             Err(error) => Flash::Error(error.to_string()),

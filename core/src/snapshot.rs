@@ -255,6 +255,51 @@ impl Repo {
         })
     }
 
+    /// Les commits déjà envoyés que restaurer ce snapshot retirerait d'une branche,
+    /// du plus récent au plus ancien. « Envoyé » : contenu dans la branche distante
+    /// que suit cette branche ; une branche jamais envoyée n'a donc rien à protéger.
+    pub(crate) fn pushed_commits_removed_by(
+        &self,
+        target: &Snapshot,
+    ) -> Result<Vec<String>, GitError> {
+        // Les branches que la restauration déplace : toutes celles enregistrées, ou
+        // seulement la branche actuelle (retour sur un commit de l'historique).
+        let moved: Vec<(String, String)> = match (&target.branches, &target.head_ref, &target.head)
+        {
+            (Some(saved), _, _) => saved.clone(),
+            (None, Some(branch), Some(head)) => vec![(branch.clone(), head.clone())],
+            _ => Vec::new(),
+        };
+        let mut pushed: Vec<String> = Vec::new();
+        for (reference, target_tip) in moved {
+            let Ok(tip) = self.run(&["rev-parse", "-q", "--verify", &reference]) else {
+                continue;
+            };
+            let tip = tip.trim();
+            let Some(name) = reference.strip_prefix("refs/heads/") else {
+                continue;
+            };
+            if tip == target_tip {
+                continue;
+            }
+            // `nom@{upstream}` : la branche distante suivie, si elle existe.
+            let Ok(upstream) = self.run(&[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                &format!("{name}@{{upstream}}"),
+            ]) else {
+                continue;
+            };
+            for commit in self.pushed_between(&target_tip, tip, upstream.trim())? {
+                if !pushed.contains(&commit) {
+                    pushed.push(commit);
+                }
+            }
+        }
+        Ok(pushed)
+    }
+
     /// Remet le dépôt exactement dans l'état du snapshot.
     ///
     /// ⚠️ Cette fonction écrase l'état actuel : elle ne doit être appelée

@@ -64,6 +64,12 @@ impl Repo {
             GitError::Refused("Tu n'es sur aucune branche (HEAD détachée).".into())
         })?;
         let target = self.commit_as_snapshot(commit)?;
+        // Revenir sur un commit plus ancien retirerait des commits déjà envoyés ?
+        // Même protection que pour l'annulation (voir `actions.rs`).
+        let pushed = self.pushed_commits_removed_by(&target)?;
+        if !pushed.is_empty() {
+            return Err(GitError::AlreadyPushed(pushed));
+        }
         let label = self
             .run(&["log", "-1", "--format=%h « %s »", commit, "--"])?
             .trim()

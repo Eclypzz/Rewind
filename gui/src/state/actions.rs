@@ -166,4 +166,12 @@ impl Workspace {
         let onto = onto.to_string();
         self.run("Rebase", OnSuccess::Nothing, move |repo| repo.rebase(&onto));
     }
+
+    /// Défait des commits déjà envoyés par des commits inverses (annulable).
+    pub fn revert_commits(&mut self, commits: &[String]) {
+        let commits = commits.to_vec();
+        self.run("Commit inverse", OnSuccess::Nothing, move |repo| {
+            repo.revert_commits(&commits)
+        });
+    }
 }

@@ -59,7 +59,12 @@ de casser quelque chose.
 ## Limites assumées
 
 - **Un push ne s'annule pas réellement** : l'outil propose un `revert`
-  (nouveau commit inverse) et avertit clairement.
+  (nouveau commit inverse) et avertit clairement. ✅ (16/11/2026) : annuler, revenir
+  avant une action ou « revenir ici » sont refusés s'ils retiraient d'une branche des
+  commits déjà sur sa branche distante ; le terminal et l'application proposent alors
+  de les défaire par un commit inverse (aperçu, annulable). Exception : annuler une
+  récupération du distant (pull) reste permis (la branche est seulement en retard). Un
+  revert qui buterait sur un conflit est refusé sans rien toucher.
 - **Les actions faites hors de l'outil** ne sont protégées que par le reflog
   de Git, sans les snapshots de l'outil (réponse prévue en V1.5).
 

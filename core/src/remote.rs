@@ -11,6 +11,9 @@
 
 use crate::git::{execute, GitError, Repo};
 
+/// Début de la description d'un pull dans le journal : « Récupérer origin/main dans main ».
+pub(crate) const PULL_PREFIX: &str = "Récupérer ";
+
 /// Ce qu'un push va envoyer, montré avant de confirmer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushPreview {
@@ -63,7 +66,7 @@ impl Repo {
         }
 
         self.perform(
-            format!("Récupérer {upstream} dans {branch}"),
+            format!("{PULL_PREFIX}{upstream} dans {branch}"),
             |repo| match repo.network(&["merge", "--ff-only", "-q", &upstream]) {
                 Err(GitError::CommandFailed { stderr, .. })
                     if stderr.contains("would be overwritten") =>
@@ -149,7 +152,7 @@ impl Repo {
     }
 
     /// Branche distante suivie, par exemple `origin/main`.
-    fn upstream_of(&self, branch: &str) -> Option<String> {
+    pub(crate) fn upstream_of(&self, branch: &str) -> Option<String> {
         self.run(&[
             "rev-parse",
             "--abbrev-ref",

@@ -12,8 +12,8 @@ use crate::background::Pending;
 use rewind_core::{
     create_sandbox, default_backup_dir, BisectStep, BranchNode, DiffLine, FileEntry, FileVersion,
     GitError, GitHistoryEntry, JournalEntry, MergeKind, MergePreview, MergeState, PushPreview,
-    RebasePreview, RecentRepos, Repo, RepoStatus, RestorePreview, ShadowSave, Side, TrashEntry,
-    Version, SANDBOX_TEST_COMMAND,
+    RebasePreview, RecentRepos, Repo, RepoStatus, RestorePreview, RevertPreview, ShadowSave, Side,
+    TrashEntry, Version, SANDBOX_TEST_COMMAND,
 };
 
 /// Délai entre deux relectures du dépôt.
@@ -111,6 +111,12 @@ pub enum Dialog {
     },
     Rebase {
         preview: RebasePreview,
+    },
+    /// Annuler retirerait des commits déjà envoyés : on propose de les défaire
+    /// par un commit inverse (revert) à la place.
+    Revert {
+        commits: Vec<String>,
+        preview: RevertPreview,
     },
     RestoreFile {
         path: String,
@@ -564,6 +570,18 @@ impl Workspace {
             }
             if let Some(step) = &done.bisect {
                 self.bisect = Some(step.clone());
+            }
+        }
+        // Annuler retirerait des commits déjà envoyés : au lieu d'un simple message
+        // d'erreur, on propose directement la bonne solution (un commit inverse).
+        if let Err(GitError::AlreadyPushed(commits)) = &result {
+            if let Ok(preview) = self.repo.preview_revert(commits) {
+                self.dialog = Some(Dialog::Revert {
+                    commits: commits.clone(),
+                    preview,
+                });
+                self.notice = None;
+                return;
             }
         }
         self.report(result.map(|done| done.text));

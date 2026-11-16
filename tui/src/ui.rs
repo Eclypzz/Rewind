@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Para
 use ratatui::Frame;
 use rewind_core::{
     BisectStep, BranchNode, Change, DiffLineKind, FileEntry, FileVersion, MergeKind, MergePreview,
-    PushPreview, RebasePreview, RepoStatus, RestorePreview, TRASH_DAYS,
+    PushPreview, RebasePreview, RepoStatus, RestorePreview, RevertPreview, TRASH_DAYS,
 };
 
 use crate::app::{
@@ -157,6 +157,7 @@ fn draw_screen(frame: &mut Frame, app: &App) {
             preview,
         } => draw_assembly_popup(frame, draft, name, preview),
         Mode::ConfirmRebase { preview } => draw_rebase_popup(frame, preview),
+        Mode::ConfirmRevert { preview, .. } => draw_revert_popup(frame, preview),
         Mode::ConfirmFileRestore { path, version } => draw_file_restore_popup(frame, path, version),
         Mode::PickGood { versions, selected } => {
             let now = unix_now();
@@ -183,6 +184,47 @@ fn draw_screen(frame: &mut Frame, app: &App) {
 }
 
 /// Aperçu avant un rebase.
+/// Annuler retirerait des commits déjà envoyés : on explique pourquoi c'est refusé,
+/// et on propose de les défaire par un commit inverse.
+fn draw_revert_popup(frame: &mut Frame, preview: &RevertPreview) {
+    let count = preview.commits.len();
+    let mut text = vec![Line::from(
+        format!(
+            "Déjà envoyé sur le dépôt distant ({count} commit{}) :",
+            plural(count)
+        )
+        .bold(),
+    )];
+    for (short, subject) in preview.commits.iter().take(MERGE_MAX_LINES) {
+        text.push(Line::from(vec![
+            format!("  {short}  ").yellow(),
+            Span::raw(subject.clone()),
+        ]));
+    }
+    text.extend([
+        Line::default(),
+        Line::from("Le retirer ici ne le retirerait pas de là-bas, et ta branche divergerait."),
+        Line::from("Proposition : le défaire par un nouveau commit inverse (revert).".bold()),
+        Line::from(format!("Fichiers concernés : {}", preview.files.join(", ")).dark_gray()),
+        Line::from("Il suffira ensuite de l'envoyer. Annulable avec u.".dark_gray()),
+        Line::from(vec![
+            " o ".black().on_gray(),
+            " défaire par un commit inverse   ".into(),
+            " n ".black().on_gray(),
+            " non".into(),
+        ]),
+    ]);
+    let area = popup_area(frame.area(), 80, text.len() as u16 + 2);
+    let block = Block::bordered()
+        .title(" Commit déjà envoyé ".bold())
+        .border_style(Style::new().fg(Color::Yellow));
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+        area,
+    );
+}
+
 fn draw_rebase_popup(frame: &mut Frame, preview: &RebasePreview) {
     let count = preview.commits.len();
     let mut text = vec![
@@ -2261,6 +2303,42 @@ mod tests {
 
         for dir in [first, second, base] {
             std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn annuler_un_commit_envoye_propose_un_commit_inverse() {
+        // Un dépôt distant « nu » à côté, et un commit déjà envoyé.
+        let dir = demo_repo();
+        let remote = dir.with_extension("distant");
+        std::fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&dir, &["push", "-q", "-u", "origin", "main"]);
+        let mut app = App::new(Repo::discover(&dir).unwrap());
+        app.repo.stage_all().unwrap();
+        app.repo.commit("Version 2 de a").unwrap();
+        git(&dir, &["push", "-q"]);
+        // Ces actions sont faites sans passer par les touches : on rafraîchit le HUD.
+        app.refresh();
+
+        // u, puis o : au lieu d'annuler, rewind explique et propose le revert.
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('o'));
+        let screen = render(&app, 100, 24);
+        println!("--- Commit déjà envoyé ---\n{screen}");
+        assert!(screen.contains("Commit déjà envoyé"));
+        assert!(screen.contains("Version 2 de a"));
+        assert!(screen.contains("défaire par un commit inverse"));
+
+        press(&mut app, KeyCode::Char('o'));
+        assert!(app
+            .last_action()
+            .unwrap()
+            .starts_with("Défaire « Version 2 de a »"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "v1");
+        for path in [dir, remote] {
+            std::fs::remove_dir_all(path).ok();
         }
     }
 

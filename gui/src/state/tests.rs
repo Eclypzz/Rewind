@@ -552,3 +552,59 @@ fn un_projet_reclone_recupere_ses_sauvegardes_hors_du_depot() {
     assert!(entry.kept);
     assert_eq!(entry.branch, "main");
 }
+
+#[test]
+fn annuler_un_commit_envoye_propose_un_commit_inverse() {
+    let mut ws = conflict_workspace("revert");
+    let root = ws.repo.root().to_path_buf();
+    // Un dépôt distant « nu » à côté, sur lequel main est envoyée.
+    let remote = root.with_extension("distant");
+    let _ = std::fs::remove_dir_all(&remote);
+    std::fs::create_dir_all(&remote).unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@exemple.fr"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+    git(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&root, &["push", "-q", "-u", "origin", "main"]);
+
+    // Un commit fait avec rewind, puis envoyé.
+    std::fs::write(root.join("menu.txt"), "Menu du jour : soupe\n").unwrap();
+    ws.stage_all();
+    ws.wait_until_idle();
+    ws.commit_message = "Soupe".to_string();
+    ws.commit();
+    ws.wait_until_idle();
+    git(&root, &["push", "-q"]);
+
+    // Annuler : rewind ne retire pas le commit, il propose le revert.
+    ws.undo();
+    ws.wait_until_idle();
+    let Some(Dialog::Revert { commits, preview }) = ws.dialog.take() else {
+        panic!("la fenêtre « Commit déjà envoyé » devait s'ouvrir");
+    };
+    assert_eq!(preview.commits[0].1, "Soupe");
+    let menu = std::fs::read_to_string(root.join("menu.txt")).unwrap();
+    assert_eq!(menu.trim_end(), "Menu du jour : soupe", "rien n'a bougé");
+
+    ws.revert_commits(&commits);
+    ws.wait_until_idle();
+    assert!(ws.timeline[0].description.starts_with("Défaire « Soupe »"));
+    let menu = std::fs::read_to_string(root.join("menu.txt")).unwrap();
+    assert_eq!(
+        menu.trim_end(),
+        "Menu du jour : pizza",
+        "le travail est défait"
+    );
+}

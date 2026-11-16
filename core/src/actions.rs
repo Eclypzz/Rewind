@@ -5,6 +5,7 @@
 
 use crate::git::{GitError, Repo};
 use crate::journal::JournalEntry;
+use crate::remote::PULL_PREFIX;
 use crate::status::FileEntry;
 
 impl Repo {
@@ -74,7 +75,35 @@ impl Repo {
 
     fn restore_entry(&self, entry: &JournalEntry, description: String) -> Result<String, GitError> {
         let target = self.load_snapshot(&entry.snapshot)?;
+        // Des commits déjà envoyés seraient retirés de la branche : on refuse, et
+        // l'interface propose de les défaire par un commit inverse (voir `revert.rs`).
+        // Exception : annuler la dernière récupération du distant (un pull, ou la
+        // fusion du distant qu'un pull fait quand les deux côtés ont avancé). La
+        // branche est alors seulement en retard, et un nouveau pull la remet à jour.
+        let is_last = self
+            .last_action()?
+            .is_some_and(|last| last.snapshot == entry.snapshot);
+        if !(is_last && self.integrates_upstream(&entry.description)) {
+            let pushed = self.pushed_commits_removed_by(&target)?;
+            if !pushed.is_empty() {
+                return Err(GitError::AlreadyPushed(pushed));
+            }
+        }
         self.perform(description, |repo| repo.restore(&target))
+    }
+
+    /// Vrai si cette action du journal a récupéré le travail du distant dans la
+    /// branche actuelle : « Récupérer origin/main dans main », ou « Fusionner
+    /// origin/main dans main » (le pull quand les deux côtés ont avancé).
+    fn integrates_upstream(&self, description: &str) -> bool {
+        if description.starts_with(PULL_PREFIX) {
+            return true;
+        }
+        let upstream = self
+            .current_branch()
+            .and_then(|branch| self.upstream_of(&branch));
+        upstream
+            .is_some_and(|upstream| description.starts_with(&format!("Fusionner {upstream} dans ")))
     }
 
     /// Exécute une action protégée : snapshot → action → journal.

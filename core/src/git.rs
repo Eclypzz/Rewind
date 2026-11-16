@@ -30,6 +30,10 @@ pub enum GitError {
     Refused(String),
     /// Erreur de lecture ou d'écriture d'un fichier.
     Io(String),
+    /// Annuler retirerait ces commits, déjà envoyés sur le dépôt distant : la
+    /// branche divergerait de lui. La solution : les défaire par un nouveau commit
+    /// (`Repo::revert_commits`). Les commits sont listés du plus récent au plus ancien.
+    AlreadyPushed(Vec<String>),
 }
 
 // `Display` définit comment l'erreur s'affiche pour un humain (avec `{}`).
@@ -48,6 +52,13 @@ impl fmt::Display for GitError {
             GitError::Parse(detail) => write!(f, "Réponse de Git inattendue : {detail}"),
             GitError::Refused(reason) => write!(f, "{reason}"),
             GitError::Io(detail) => write!(f, "Erreur de fichier : {detail}"),
+            GitError::AlreadyPushed(commits) => write!(
+                f,
+                "{} commit(s) déjà envoyé(s) sur le dépôt distant : les retirer ici ne les \
+                 retirerait pas de là-bas, et ta branche divergerait. Défais-les plutôt par \
+                 un nouveau commit inverse (revert), puis envoie-le.",
+                commits.len()
+            ),
         }
     }
 }
